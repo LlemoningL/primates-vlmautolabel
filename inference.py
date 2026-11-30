@@ -1,5 +1,3 @@
-# VlmAutoLabel — VLM-based auto labeling + semantic review
-# License: CC BY-NC 4.0 (see LICENSE). Academic / non-commercial research use only.
 """Model inference wrappers — LA-3B (detection) + Qwen3-VL-4B (review).
 
 Model configuration:
@@ -191,6 +189,8 @@ def _parse_boxes(text: str) -> list[dict]:
 def unload_la():
     """Free LA-3B from GPU memory aggressively."""
     global _la_loaded
+    if not _la_loaded:
+        return
     _la_loaded = False
     import gc
     import batch_utils.hybrid_runtime as rt
@@ -200,8 +200,9 @@ def unload_la():
         del rt._proc
     rt._model = rt._tok = rt._proc = None
     gc.collect()
-    torch.cuda.empty_cache()
-    torch.cuda.ipc_collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
 
 
 # ── Qwen3-VL-4B review — overlay-based judging ──────────────────────────
@@ -556,8 +557,9 @@ def unload_qwen():
         del _qwen_processor
     _qwen_model = _qwen_processor = None
     gc.collect()
-    torch.cuda.empty_cache()
-    torch.cuda.ipc_collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
 
 
 _HERE = Path(__file__).resolve().parent
