@@ -1,0 +1,15 @@
+torch>=2.6
+torchvision
+transformers>=4.57,<5   # Qwen3-VL support
+fastapi
+uvicorn[standard]
+jinja2
+aiofiles
+pillow
+huggingface-hub
+peft
+accelerate
+python-multipart
+opencv-python
+lmdb
+# flash-attn (可选, 从源码编译, 加速LA-3B batch视觉编码)

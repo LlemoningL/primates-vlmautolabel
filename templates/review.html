@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}审核 — {{ project.name }}{% endblock %}
+
+{% block content %}
+
+<div class="flex items-center justify-between mb-md" style="margin-bottom:8px;">
+  <h3 style="font-size:16px;font-weight:500;">{{ project.name }}<span data-i18n="review.title_suffix"> — 审核</span></h3>
+  <a href="/project/{{ project.id }}" class="btn btn-sm" data-i18n="review.back">← 返回项目</a>
+</div>
+
+<!-- ═══ 顶部工具栏 ═══ -->
+<div class="review-toolbar" id="topBar">
+  <button class="btn btn-sm" onclick="navPrev()" id="navPrevBtn" style="min-width:0;padding:4px 10px;">←</button>
+  <div class="rt-center">
+    <span class="text-sm">
+      <span class="text-muted">{{ image_class }}</span><span class="text-faint"> / </span><span class="text-muted">{{ image.file_name.split('/')[-1] if '/' in image.file_name else image.file_name }}</span>
+    </span>
+    <div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">
+      <span id="navIdx">{{ img_idx }}</span><span class="text-faint">/</span><span id="navTotal">{{ img_total }}</span> ·
+      <span id="boxProgress">框 0/0</span> ·
+      <span id="unsavedBadge" class="hidden badge badge-warning">未保存 0</span>
+    </div>
+    <!-- 队列进度条 -->
+    <div class="rt-queue-progress" id="queueProgressBar">
+      <div class="progress-fill progress-fill-accent" id="queueProgressFill" style="width:0;"></div>
+    </div>
+  </div>
+  <button class="btn btn-sm" onclick="navNext()" id="navNextBtn" style="min-width:0;padding:4px 10px;">→</button>
+  <button class="btn btn-sm btn-primary" onclick="saveAll()" id="saveAllBtn" disabled data-i18n="review.save">💾 保存</button>
+  <button class="btn btn-sm" onclick="discardAll()" id="discardBtn" disabled data-i18n="review.discard">↺ 放弃</button>
+  <button class="btn btn-sm btn-success" onclick="finishReview()" id="finishBtn" data-i18n="review.finish">🏁 完成</button>
+</div>
+
+<div id="resumeBanner"></div>
+
+<div class="review-layout">
+  <!-- Image + Canvas -->
+  <div class="image-area">
+    <div class="img-wrap" id="imgWrap">
+      <img id="mainImage" src="{{ image_url }}" style="max-width:100%;max-height:100%;object-fit:contain;">
+      <canvas id="overlayCanvas"></canvas>
+    </div>
+    <div class="legend">
+      <div class="legend-item"><span class="legend-dot" style="background:#2196f3;"></span> <span data-i18n="review.legend_labeled">已标注</span></div>
+      <div class="legend-item"><span class="legend-dot" style="background:#4caf50;border:1px solid #4caf50;"></span> <span data-i18n="review.legend_passed">通过</span></div>
+      <div class="legend-item"><span class="legend-dot" style="background:transparent;border:2px dashed #4caf50;"></span> <span data-i18n="review.legend_human_passed">人工通过</span></div>
+      <div class="legend-item"><span class="legend-dot" style="background:#f44336;"></span> <span data-i18n="review.legend_rejected">拒绝</span></div>
+      <div class="legend-item"><span class="legend-dot" style="background:#ff9800;"></span> <span data-i18n="review.legend_pending">待审</span></div>
+    </div>
+  </div>
+
+  <!-- Sidebar -->
+  <div class="sidebar">
+    <div class="card" style="flex:1;display:flex;flex-direction:column;overflow:hidden;padding:var(--space-md);">
+      <div style="margin-bottom:var(--space-sm);font-weight:500;display:flex;justify-content:space-between;align-items:center;">
+        <span><span data-i18n="review.boxes">标注框 </span>({{ annotations|length }})</span>
+        {% if queue_src == 'queue' %}<button class="btn btn-sm" onclick="toggleAddBox()" id="addBoxBtn" data-i18n="review.add_box">+ 添加框</button>{% endif %}
+      </div>
+      <div id="allDoneHint" class="hidden text-sm text-success" style="padding:8px;text-align:center;" data-i18n="review.all_done">
+        ✅ 全部已处理，可以点"下一张"
+      </div>
+      <div class="box-list" id="boxList">
+        {% for a in annotations %}
+        <div class="box-item" data-id="{{ a.id }}" data-status="{{ a.status }}" data-source="{{ a.source }}"
+             data-box='[{{ a.x1 }},{{ a.y1 }},{{ a.x2 }},{{ a.y2 }}]'
+             data-class="{{ a.class_name }}" onclick="selectBox('{{ a.id }}')">
+          {% set cls = {0:'#9e9e9e',1:'#2196f3',2:'#4caf50',3:'#f44336',4:'#ff9800',5:'#4caf50',6:'#f44336',7:'#9c27b0'} %}
+          {% set names = {0:'待标注',1:'已标注',2:'通过',3:'拒绝',4:'待审',5:'人工通过',6:'人工拒绝',7:'已修改'} %}
+          <div class="box-color" style="background:{{ cls.get(a.status,'#9e9e9e') }};{% if a.status in (5,7) %}border:2px dashed {{ cls.get(a.status,'#4caf50') }};background:transparent;{% endif %}"></div>
+          <div class="box-info">
+            <div class="box-name">{{ a.class_name }}</div>
+            <div class="box-meta">{{ '🤖' if a.source==0 else '✋' if a.source==1 else '' }} {{ names.get(a.status,'') }}
+              {% if a.judge_score is not none %} · {{ '%.2f'|format(a.judge_score) }}{% endif %}</div>
+          </div>
+          {% if queue_src == 'queue' %}
+          <div class="box-actions" onclick="event.stopPropagation();">
+            <button class="act-pass" onclick="passBox('{{ a.id }}')">✓</button>
+            <button class="act-reject" onclick="rejectBox('{{ a.id }}')">✗</button>
+            <button class="act-del" onclick="delBox('{{ a.id }}')">🗑</button>
+          </div>
+          {% endif %}
+        </div>
+        {% endfor %}
+        {% if not annotations %}
+        <div class="text-sm text-faint" style="padding:20px;text-align:center;" data-i18n="review.no_boxes">无标注框</div>
+        {% endif %}
+      </div>
+    </div>
+    <div class="shortcuts-help">
+      <kbd>A</kbd> <span data-i18n="review.shortcut_pass">通过</span> <kbd>D</kbd> <span data-i18n="review.shortcut_reject">拒绝</span> <kbd>S</kbd> <span data-i18n="review.shortcut_unsure">不确定</span> <kbd>R</kbd> <span data-i18n="review.shortcut_reset">重置</span>
+      <kbd>←</kbd><kbd>→</kbd> <span data-i18n="review.shortcut_nav">导航</span> <kbd>Enter</kbd> <span data-i18n="review.shortcut_save">保存</span>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ 数据注入 + 脚本加载 ═══ -->
+<script>
+window.__REVIEW__ = {
+  pid: {{ project.id | tojson }},
+  imageId: {{ image.id | tojson }},
+  imageUrl: {{ image_url | tojson }},
+  imageClass: {{ image_class | tojson }},
+  fileName: {{ image.file_name | tojson }},
+  imgIdx: {{ img_idx | tojson }},
+  imgTotal: {{ img_total | tojson }},
+  navQuery: {{ nav_query | tojson }},
+  editMode: {{ 'true' if queue_src == 'queue' else 'false' }},
+  prevId: {{ (prev_id or '') | tojson }},
+  nextId: {{ (next_id or '') | tojson }},
+  queueNavJson: {{ queue_nav_json | safe }},
+  annotations: [
+    {% for a in annotations -%}
+    { id:{{ a.id | tojson }}, class_name:{{ a.class_name | tojson }},
+      bbox:[{{ a.x1 }},{{ a.y1 }},{{ a.x2 }},{{ a.y2 }}],
+      status:{{ a.status }}, judge_score:{{ a.judge_score or 'null' }}, source:{{ a.source }} }
+    {%- if not loop.last %},{% endif %}
+    {%- endfor %}
+  ]
+};
+</script>
+<script src="/static/review.js"></script>
+{% endblock %}

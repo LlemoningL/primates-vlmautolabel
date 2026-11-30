@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}审核队列 — {{ project.name }}{% endblock %}
+{% block content %}
+
+<div class="flex items-center justify-between mb-md">
+  <div>
+    <h2 style="font-size:20px;font-weight:600;margin-bottom:4px;" data-i18n="queue.title">🔍 审核队列</h2>
+    <span class="text-sm text-muted">{{ items|length }} 张图片</span>
+  </div>
+  <a href="/project/{{ project.id }}" class="btn btn-sm" data-i18n="review.back">← 返回项目</a>
+</div>
+
+<!-- Status filter -->
+<div class="flex items-center gap-sm mb-md">
+  <span style="font-size:12px;color:var(--text-tertiary);">筛选：</span>
+  <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status=pending"
+     class="btn btn-sm {{ 'btn-primary' if status_filter == 'pending' else '' }}">⏳ <span data-i18n="status.pending_human">待审核</span></a>
+  <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status=reviewed"
+     class="btn btn-sm {{ 'btn-primary' if status_filter == 'reviewed' else '' }}">✅ <span data-i18n="status.completed">已审核</span></a>
+  <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status=all"
+     class="btn btn-sm {{ 'btn-primary' if status_filter == 'all' else '' }}">📋 <span>全部</span></a>
+</div>
+
+<!-- Sort -->
+<div class="flex items-center gap-sm mb-md flex-wrap">
+  <span style="font-size:12px;color:var(--text-tertiary);" data-i18n="queue.sort_label">排序：</span>
+  <select class="btn btn-sm" onchange="changeSort(this.value)" style="width:auto;">
+    <option value="score" {% if sort == 'score' %}selected{% endif %} data-i18n="queue.sort_score">最低分 ↑（优先审）</option>
+    <option value="pending" {% if sort == 'pending' %}selected{% endif %} data-i18n="queue.sort_pending">待审数 ↓</option>
+    <option value="filename" {% if sort == 'filename' %}selected{% endif %} data-i18n="queue.sort_filename">文件夹 A-Z</option>
+  </select>
+  <div class="flex-1"></div>
+  <input class="search-bar" id="folderSearch" data-i18n-ph="queue.search" placeholder="搜索文件夹..." style="width:200px;" oninput="filterFolders()">
+</div>
+
+<!-- Folder filter -->
+<div class="flex gap-xs flex-wrap mb-md" id="folderList" style="max-height:100px;overflow-y:auto;">
+  <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status={{ status_filter }}"
+     class="btn btn-sm {{ 'btn-primary' if filter_folder == '' else '' }}" data-i18n="queue.all">全部</a>
+  {% for f in folders %}
+  {% if f.pending > 0 or status_filter != 'pending' %}
+  <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status={{ status_filter }}&folder={{ f.name }}"
+     class="btn btn-sm folder-btn {{ 'btn-primary' if filter_folder == f.name else '' }}"
+     data-name="{{ f.name|lower }}">
+    {{ f.name }} <span style="font-size:10px;">({{ f.pending }})</span>
+  </a>
+  {% endif %}
+  {% endfor %}
+</div>
+
+{% if not items %}
+<div class="empty">
+  <div class="empty-icon">✅</div>
+  <p data-i18n="queue.no_items">没有需要人工审核的标注</p>
+  <p class="text-sm text-faint mt-sm" data-i18n="queue.no_items_hint">所有自动审核结果都已确定</p>
+</div>
+{% else %}
+<div class="queue-grid">
+  {% for im in items %}
+  <a href="/project/{{ project.id }}/review/{{ im.id }}?queue=1" style="text-decoration:none;color:inherit;">
+    <div class="card card-hover queue-card">
+      <div class="qc-cover">
+        <img src="/api/images/{{ im.id }}/file?max_size=400" loading="lazy"
+             style="max-width:100%;max-height:100%;object-fit:contain;">
+      </div>
+      <div class="text-sm text-muted truncate mb-sm">
+        {{ im.file_name.split('/')[-1] if '/' in im.file_name else im.file_name }}
+      </div>
+      <div class="flex items-center gap-xs">
+        {% if status_filter == 'reviewed' %}
+        {% if im.get('passed_count', 0) > 0 %}<span class="badge badge-success">{{ im.passed_count }} <span data-i18n="status.auto_passed">通过</span></span>{% endif %}
+        {% if im.get('rejected_count', 0) > 0 %}<span class="badge badge-danger">{{ im.rejected_count }} <span data-i18n="status.auto_rejected">拒绝</span></span>{% endif %}
+        {% elif status_filter == 'all' %}
+        {% if im.get('pending_count', 0) > 0 %}<span class="badge badge-warning">{{ im.pending_count }} <span data-i18n="status.pending_human">待审</span></span>{% endif %}
+        {% if im.get('passed_count', 0) > 0 %}<span class="badge badge-success">{{ im.passed_count }} <span data-i18n="status.auto_passed">通过</span></span>{% endif %}
+        {% if im.get('rejected_count', 0) > 0 %}<span class="badge badge-danger">{{ im.rejected_count }} <span data-i18n="status.auto_rejected">拒绝</span></span>{% endif %}
+        {% else %}
+        <span class="badge badge-warning">{{ im.pending_count }} <span data-i18n="status.pending_human">待审</span></span>
+        {% endif %}
+        {% if im.min_score is not none %}
+        <span class="text-sm text-faint text-mono">{{ '%.2f'|format(im.min_score) }}</span>
+        {% endif %}
+      </div>
+    </div>
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
+
+<script>
+function filterFolders() {
+  var q = document.getElementById('folderSearch').value.toLowerCase();
+  var btns = document.querySelectorAll('.folder-btn');
+  for (var i = 0; i < btns.length; i++) {
+    var name = btns[i].getAttribute('data-name') || '';
+    btns[i].style.display = name.indexOf(q) >= 0 ? '' : 'none';
+  }
+}
+
+function changeSort(sort) {
+  var folder = '{{ filter_folder }}';
+  var status = '{{ status_filter }}';
+  var url = '/project/{{ project.id }}/review-queue?sort=' + sort + '&status=' + status;
+  if (folder) url += '&folder=' + encodeURIComponent(folder);
+  window.location.href = url;
+}
+</script>
+{% endblock %}

@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% block title %}项目列表 — VlmAutoLabel{% endblock %}
+{% block content %}
+
+<div class="flex items-center justify-between mb-md">
+  <h2 style="font-size:22px;font-weight:600;" data-i18n="index.title">项目列表</h2>
+  <button class="btn btn-primary" onclick="showCreateForm()" data-i18n="index.new_project">+ 新建项目</button>
+</div>
+
+{% if not projects %}
+<div class="empty">
+  <div class="empty-icon">📁</div>
+  <p data-i18n="index.no_projects">还没有项目</p>
+  <p class="text-sm text-muted mt-sm" data-i18n="index.no_projects_hint">点击"新建项目"选择包含类别子文件夹的数据目录</p>
+</div>
+{% endif %}
+
+{% for p in projects %}
+<div class="card card-hover flex items-center justify-between mb-sm" style="padding:14px 18px;">
+  <div class="flex-1">
+    <div class="flex items-center gap-sm mb-sm">
+      <a href="/project/{{ p.id }}" class="text-lg" style="font-weight:600;">{{ p.name }}</a>
+      {% set names = {0:'created',1:'labeling',2:'reviewing',3:'completed',4:'failed'} %}
+      <span class="status-dot status-dot-{{ names.get(p.status,'created') }}"></span>
+      <span class="text-sm text-muted" data-i18n="status.{{ {0:'created',1:'labeling',2:'reviewing',3:'completed',4:'failed'}[p.status] }}">{{ {0:'已创建',1:'标注中',2:'审核中',3:'已完成',4:'失败'}[p.status] }}</span>
+      <span class="tag tag-popover" data-classes="{{ p.classes|join(',') }}">
+        <span>{{ p.classes|length }}</span><span data-i18n="index.classes_suffix"> 类别</span>
+        {% if p.classes %}
+        <span class="tag-popover-list">{{ p.classes|join(' · ') }}</span>
+        {% endif %}
+      </span>
+    </div>
+    <div class="text-sm text-faint truncate" style="max-width:600px;">{{ p.data_root_path }}</div>
+  </div>
+  <div class="flex items-center gap-sm">
+    <a href="/project/{{ p.id }}" class="btn btn-primary btn-sm" data-i18n="index.enter">进入</a>
+    <form method="POST" action="/api/projects/{{ p.id }}/delete"
+          onsubmit="return confirm(I18N.t('index.confirm_delete'))" style="display:inline;">
+      <button class="btn btn-danger btn-sm" data-i18n="index.delete">删除</button>
+    </form>
+  </div>
+</div>
+{% endfor %}
+
+<!-- Create Modal -->
+<div class="modal-overlay hidden" id="createModal">
+  <div class="modal-content">
+    <h3 data-i18n="index.modal_title">新建项目</h3>
+    <form method="POST" action="/api/projects" onsubmit="VLM.showLoading()">
+      <div class="form-group">
+        <label data-i18n="index.project_name">项目名称</label>
+        <input name="name" required data-i18n-ph="index.project_name_ph" placeholder="例如：primate_300k">
+      </div>
+      <div class="form-group">
+        <label data-i18n="index.data_dir">数据目录</label>
+        <div class="flex gap-sm">
+          <input name="data_path" id="dataPath" class="flex-1" required
+                 data-i18n-ph="index.data_dir_ph" placeholder="/path/to/image/folders/" oninput="detectLabels(this.value)">
+          <button type="button" class="btn btn-sm" onclick="pickFolder()" data-i18n="index.browse">📁 浏览</button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label><span data-i18n="index.detect_labels">检测标签</span><span id="labelCount"></span><span data-i18n="index.detect_labels_auto">（从子文件夹自动识别）</span></label>
+        <div id="labelsPreview" class="flex flex-wrap gap-xs" style="min-height:24px;max-height:150px;overflow-y:auto;padding:var(--space-xs);background:var(--bg-tertiary);border-radius:var(--radius-md);border:1px solid var(--border);">
+          <span class="text-sm text-faint" data-i18n="index.select_dir_first">选择目录后自动识别</span>
+        </div>
+      </div>
+      <div class="form-group">
+        <label data-i18n="index.detect_target">检测目标</label>
+        <input name="target" data-i18n-ph="index.detect_target_ph" placeholder="例如：head" value="head">
+      </div>
+      <div class="flex justify-end gap-sm">
+        <button type="button" class="btn" onclick="hideCreateForm()" data-i18n="index.cancel">取消</button>
+        <button type="submit" class="btn btn-primary" data-i18n="index.create">创建项目</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+function showCreateForm() { document.getElementById('createModal').classList.remove('hidden'); }
+function hideCreateForm() { document.getElementById('createModal').classList.add('hidden'); }
+
+async function pickFolder() {
+  VLM.showLoading();
+  try {
+    var last = localStorage.getItem('vlm_last_path') || '';
+    var r = await fetch('/api/pick-folder?starting=' + encodeURIComponent(last));
+    var d = await r.json();
+    if (d.error) { VLM.toast(d.error, 'error'); return; }
+    if (d.path) {
+      document.getElementById('dataPath').value = d.path;
+      localStorage.setItem('vlm_last_path', d.path);
+      renderLabels(d.labels || []);
+    }
+  } catch(e) { VLM.toast(I18N.t('index.folder_error'), 'error'); }
+  finally { VLM.hideLoading(); }
+}
+
+async function detectLabels(path) {
+  if (!path || path.length < 2) return;
+  try {
+    var r = await fetch('/api/browse?path=' + encodeURIComponent(path));
+    var d = await r.json();
+    if (d.dirs && d.dirs.length > 0) {
+      renderLabels(d.dirs.map(function(x){ return x.name; }));
+    }
+  } catch(e) {}
+}
+
+function renderLabels(labels) {
+  var el = document.getElementById('labelsPreview');
+  var lc = document.getElementById('labelCount');
+  lc.textContent = labels.length ? ' (' + labels.length + ')' : '';
+  if (!labels.length) { el.innerHTML = '<span class="text-sm text-faint">' + I18N.t('index.no_subfolders') + '</span>'; return; }
+  el.innerHTML = labels.map(function(l){ return '<span class="tag">' + l + '</span>'; }).join('');
+}
+
+var _t;
+document.getElementById('dataPath').addEventListener('input', function() {
+  clearTimeout(_t); var v = this.value;
+  _t = setTimeout(function(){ detectLabels(v); }, 500);
+});
+</script>
+{% endblock %}

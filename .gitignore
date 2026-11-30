@@ -1,0 +1,24 @@
+# data & runtime artifacts
+data/*
+!data/sample/
+*.db
+*.log
+export_*/
+hard_samples/
+
+# python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# models are NEVER committed
+models/
+*.safetensors
+*.bin
+*.pt
+
+# misc
+.DS_Store

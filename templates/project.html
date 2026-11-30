@@ -1,0 +1,240 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name }} — VlmAutoLabel{% endblock %}
+
+{% block content %}
+
+{% set ov = (project.prompt_overrides or {}) %}
+{% if ov is string %}{% set ov = {} %}{% endif %}
+{% set target = ov.get('target','head') %}
+{% set bs = ov.get('batch_size',4) %}
+{% set rbs = ov.get('review_batch_size',2) %}
+{% set passth = ov.get('pass_threshold',0.7) %}
+{% set rejth = ov.get('reject_threshold',0.4) %}
+{% set chunk = ov.get('chunk_size',5000) %}
+
+<!-- ── Header ── -->
+<div class="flex items-start justify-between mb-md">
+  <div>
+    <h2 style="font-size:22px;font-weight:600;margin-bottom:4px;">{{ project.name }}</h2>
+    <div class="flex items-center gap-sm flex-wrap">
+      {% set sn = {0:'created',1:'labeling',2:'reviewing',3:'completed',4:'failed'} %}
+      <span class="status-dot status-dot-{{ sn.get(project.status,'created') }}" id="statusDot"></span>
+      {% set sk = {0:'status.created',1:'status.labeling',2:'status.reviewing',3:'status.completed',4:'status.failed'} %}
+      <span class="text-sm text-muted" id="statusText" data-i18n="{{ sk[project.status] }}">{{ {0:'已创建',1:'标注中',2:'审核中',3:'已完成',4:'失败'}[project.status] }}</span>
+      <span class="tag">{{ project.classes|length }}<span data-i18n="index.classes_suffix"> 类别</span></span>
+      <span class="text-sm text-faint truncate" style="max-width:500px;">{{ project.data_root_path }}</span>
+    </div>
+  </div>
+  <div class="flex items-center gap-sm">
+    {% if total_pending > 0 %}
+    <a href="/project/{{ project.id }}/review-queue" class="btn btn-sm" style="color:var(--warning);border-color:var(--warning);">📋 {{ total_pending }}<span data-i18n="project.pending_btn"> 待审</span></a>
+    {% endif %}
+    <a href="/api/projects/{{ project.id }}/export" class="btn btn-sm" onclick="VLM.showLoading()" data-i18n="project.export">↓ COCO 导出</a>
+    <form method="POST" action="/api/projects/{{ project.id }}/delete"
+          onsubmit="return confirm(I18N.t('index.confirm_delete'))" style="display:inline;">
+      <button class="btn btn-danger btn-sm" data-i18n="index.delete">删除</button>
+    </form>
+  </div>
+</div>
+
+<!-- ── Params row ── -->
+<div class="params-row" id="paramsRow">
+  <span>{{ target }}</span>
+  <span class="param-sep">·</span>
+  <span><span data-i18n="project.label_batch">标注批:</span><span class="param-item">{{ bs }}</span></span>
+  <span class="param-sep">·</span>
+  <span><span data-i18n="project.review_batch">审核批:</span><span class="param-item">{{ rbs }}</span></span>
+  <span class="param-sep">·</span>
+  <span><span data-i18n="project.conf_pass">置信通过≥</span><span class="param-item">{{ '%.2f'|format(ov.get('conf_pass', 0.97)) }}</span></span>
+  <span class="param-sep">·</span>
+  <span><span data-i18n="project.chunk">切片:</span><span class="param-item">{{ chunk if chunk > 0 else '<span data-i18n=\"project.unlimited\">不限</span>' | safe }}</span></span>
+  <span class="param-sep">·</span>
+  <span><span data-i18n="project.crop">裁剪:</span><span class="param-item">{{ ov.get('crop_size', 448) }}</span></span>
+  <span class="param-sep">·</span>
+  <button class="btn btn-sm" onclick="toggleParams()" style="border-color:var(--accent-border);color:var(--accent);" data-i18n="project.edit">⚙ 编辑</button>
+</div>
+
+<!-- ── Params edit panel (tabbed) ── -->
+<div class="params-edit hidden" id="paramsEdit">
+  <div class="vlm-tabs">
+    <button class="vlm-tab active" data-tab="basic" onclick="switchParamTab('basic')" data-i18n="project.basic_params">⚙ 基础参数</button>
+    <button class="vlm-tab" data-tab="prompts" onclick="switchParamTab('prompts')" data-i18n="project.prompts_tab">📝 提示词</button>
+  </div>
+
+  <!-- 基础参数 -->
+  <div class="vlm-tab-content active" data-tab="basic">
+    <div class="param-grid">
+      <div class="form-group" style="margin:0;">
+        <label data-i18n="project.detection_target">检测目标</label>
+        <input id="paramTarget" value="{{ target }}" oninput="syncTargetToPrompt()">
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label data-i18n="project.label_batch_size">标注批大小 (≤16)</label>
+        <input id="paramBatch" type="number" value="{{ bs }}" min="1" max="16">
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label data-i18n="project.review_batch_size">审核批大小 (1-6)</label>
+        <input id="paramReviewBs" type="number" value="{{ rbs }}" min="1" max="6">
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label data-i18n="project.chunk_size">切片大小 (0=不限)</label>
+        <input id="paramChunk" type="number" value="{{ chunk }}" min="0">
+        <div class="text-faint" style="font-size:10px;margin-top:2px;" data-i18n="project.chunk_hint">每轮最多处理多少张，0=全部</div>
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label data-i18n="project.crop_size">裁剪尺寸</label>
+        <select id="paramCropSize">
+          <option value="224" {{ 'selected' if ov.get('crop_size','448')|string == '224' else '' }} data-i18n="project.crop_224">224（最快）</option>
+          <option value="448" {{ 'selected' if ov.get('crop_size','448')|string == '448' else '' }} data-i18n="project.crop_448">448（推荐）</option>
+          <option value="640" {{ 'selected' if ov.get('crop_size','448')|string == '640' else '' }} data-i18n="project.crop_640">640（高清）</option>
+        </select>
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label data-i18n="project.conf_pass_label">标注置信通过 (≥)</label>
+        <input id="paramConfPass" type="number" step="0.01" value="{{ '%.2f'|format(ov.get('conf_pass', 0.97)) }}" min="0.8" max="0.99">
+        <div class="text-faint" style="font-size:10px;margin-top:2px;" data-i18n="project.conf_pass_hint">足够自信 → 直接通过，不送审核</div>
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label data-i18n="project.conf_reject_label">标注置信拒绝 (≤)</label>
+        <input id="paramConfReject" type="number" step="0.01" value="{{ '%.2f'|format(ov.get('conf_reject', 0.5)) }}" min="0.1" max="0.6">
+        <div class="text-faint" style="font-size:10px;margin-top:2px;" data-i18n="project.conf_reject_hint">足够确信是垃圾 → 直接拒绝</div>
+      </div>
+      <div class="form-group" style="margin:0;grid-column:1/-1;">
+        <div class="text-sm text-muted" style="padding:4px 0;border-top:1px solid var(--border);margin-top:4px;" data-i18n="project.review_flow">
+          ⚙ 审核流程: 标注模型 → 置信预过滤 → 裁剪审核(审核模型) → valid→通过 / unsure→待审 / reject→拒绝
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 提示词 -->
+  <div class="vlm-tab-content" data-tab="prompts">
+    <div class="param-grid">
+      <div class="form-group" style="margin:0;grid-column:1/-1;">
+        <label><span data-i18n="project.label_prompt">标注提示词</span> <span class="text-sm text-faint" data-i18n="project.label_prompt_hint">（修改覆盖默认值）</span></label>
+        <textarea id="paramLaPrompt" rows="2" style="width:100%;resize:vertical;font-family:var(--font-mono);font-size:12px;">{{ ov.get('la_prompt') or default_la_prompt }}</textarea>
+      </div>
+      <div class="form-group" style="margin:0;grid-column:1/-1;">
+        <label><span data-i18n="project.review_prompt">审核提示词</span> <span class="text-sm text-faint" data-i18n="project.review_prompt_hint">（修改覆盖默认值）</span></label>
+        <textarea id="paramReviewPrompt" rows="8" style="width:100%;resize:vertical;font-family:var(--font-mono);font-size:12px;">{{ ov.get('review_prompt') or default_review_prompt }}</textarea>
+      </div>
+    </div>
+  </div>
+
+  <div class="flex justify-end gap-sm mt-md">
+    <button class="btn btn-sm" onclick="toggleParams()" data-i18n="index.cancel">取消</button>
+    <button class="btn btn-primary btn-sm" onclick="saveParams()" data-i18n="project.save">保存</button>
+  </div>
+</div>
+
+<!-- ── Model paths ── -->
+<div class="params-row" id="modelPathsRow">
+  <span style="color:var(--text-tertiary);" data-i18n="project.model_path">模型路径:</span>
+  <span class="param-sep">·</span>
+  <span class="text-sm text-muted" data-i18n="project.label_model">标注:</span>
+  <input class="text-mono text-sm" id="laPathInput" style="width:280px;background:var(--bg-tertiary);border:1px solid var(--border);border-radius:var(--radius-sm);padding:2px 6px;color:var(--text-primary);" value="" data-i18n-ph="project.loading" placeholder="加载中..." onblur="onModelPathBlur('la')" onkeydown="onModelPathKeydown('la',event)">
+  <button class="btn btn-sm btn-ghost" onclick="pickModelPath('la')" data-i18n-title="project.pick_model_title" title="浏览目录">📁</button>
+  <span class="param-sep">·</span>
+  <span class="text-sm text-muted" data-i18n="project.review_model">审核:</span>
+  <input class="text-mono text-sm" id="qwenPathInput" style="width:280px;background:var(--bg-tertiary);border:1px solid var(--border);border-radius:var(--radius-sm);padding:2px 6px;color:var(--text-primary);" value="" data-i18n-ph="project.loading" placeholder="加载中..." onblur="onModelPathBlur('qwen')" onkeydown="onModelPathKeydown('qwen',event)">
+  <button class="btn btn-sm btn-ghost" onclick="pickModelPath('qwen')" data-i18n-title="project.pick_model_title" title="浏览目录">📁</button>
+</div>
+
+<!-- ── Smart Button ── -->
+<div class="flex items-center gap-sm mb-md flex-wrap" id="actionBar">
+  <div class="dropdown" id="mainAction">
+    <button class="btn btn-primary" id="mainActionBtn" onclick="toggleDropdown()">
+      ▶ 开始管道 <span style="margin-left:4px;">▾</span>
+    </button>
+    <div class="dropdown-menu">
+      <button class="dropdown-item" onclick="startTask('pipeline','auto')" data-i18n="project.pipeline_auto">▶ 管道模式（自动）</button>
+      <button class="dropdown-item" onclick="startTask('pipeline','concurrent')" data-i18n="project.pipeline_concurrent">⚡ 管道模式（并发标注+审核）</button>
+      <button class="dropdown-item" onclick="startTask('pipeline','serial')" data-i18n="project.pipeline_serial">🔁 管道模式（串行先标后审）</button>
+      <button class="dropdown-item" onclick="startTask('annotate')" data-i18n="project.annotate_only">📝 仅标注（单阶段）</button>
+      <button class="dropdown-item" onclick="startTask('review')" id="ddReview" data-i18n="project.review_only">🔍 仅审核（单阶段）</button>
+    </div>
+  </div>
+  <button class="btn btn-danger hidden" id="stopBtn" onclick="stopTask()" data-i18n="project.stop">⏹ 停止</button>
+</div>
+
+<!-- ── Stat cards ── -->
+<div class="stat-grid" id="statRow">
+  <div class="card stat-card"><div class="stat-value" style="color:var(--accent);" id="statTotal">{{ total_images }}</div><div class="stat-label" data-i18n="project.stat_total">总计</div></div>
+  <div class="card stat-card"><div class="stat-value" style="color:var(--danger);" id="statUnlabeled">{{ total_images - labeled }}</div><div class="stat-label" data-i18n="project.stat_unlabeled">未标注</div></div>
+  <div class="card stat-card"><div class="stat-value" style="color:var(--info);" id="statLabeled">{{ labeled }}</div><div class="stat-label" data-i18n="project.stat_labeled">已标注</div></div>
+  <div class="card stat-card"><div class="stat-value" style="color:var(--success);" id="statReviewed">{{ reviewed }}</div><div class="stat-label" data-i18n="project.stat_reviewed">已审核</div></div>
+  <div class="card stat-card"><div class="stat-value" style="color:var(--success);" id="statPassedBoxes">{{ passed_boxes }}</div><div class="stat-label" data-i18n="project.stat_passed_boxes">通过框</div></div>
+  <div class="card stat-card"><div class="stat-value" style="color:var(--danger);" id="statRejectedBoxes">{{ rejected_boxes }}</div><div class="stat-label" data-i18n="project.stat_rejected_boxes">拒绝框</div></div>
+  <div class="card stat-card"><div class="stat-value" style="color:var(--success);" id="statPassedImages">{{ passed_images }}</div><div class="stat-label" data-i18n="project.stat_passed_images">通过图</div></div>
+  <div class="card stat-card"><div class="stat-value" style="color:var(--danger);" id="statRejectedImages">{{ rejected_images }}</div><div class="stat-label" data-i18n="project.stat_rejected_images">拒绝图</div></div>
+</div>
+
+
+<!-- ── Pipeline progress panel ── -->
+<div class="pipeline-panel{% if project.status not in (1,2) %} hidden{% endif %}" id="pipelinePanel">
+  <div class="flex items-center justify-between mb-sm">
+    <div class="pipeline-phase" id="pipelinePhase">
+      <span class="dot labeling" id="phaseDot"></span>
+      <span style="font-size:14px;font-weight:500;" id="phaseLabel" data-i18n="project.labeling">标注中</span>
+    </div>
+    <div class="text-sm text-muted" id="pipelineStats"><span data-i18n="project.rate">速率: </span>--<span data-i18n="project.img_per_s"> img/s</span><span data-i18n="project.eta"> · ETA: </span>--</div>
+  </div>
+  <div class="pipeline-row">
+    <div class="flex justify-between"><span class="label" data-i18n="project.label_model_name">标注</span><span class="text-sm text-muted" id="labelProgress">0 / 0</span></div>
+    <div class="progress"><div class="progress-fill progress-fill-accent" id="labelBar" style="width:0;"></div></div>
+  </div>
+  <div class="pipeline-row">
+    <div class="flex justify-between"><span class="label" data-i18n="project.review_model_name">审核</span><span class="text-sm text-muted" id="reviewProgress">0 / 0</span></div>
+    <div class="progress"><div class="progress-fill progress-fill-success" id="reviewBar" style="width:0;"></div></div>
+  </div>
+</div>
+
+
+<!-- ── Folder cards ── -->
+<div class="flex items-center justify-between mb-sm">
+  <h3 style="font-size:16px;font-weight:500;" data-i18n="project.folders">📁 文件夹</h3>
+  <div class="flex items-center gap-sm">
+    <input class="search-bar" id="folderSearch" data-i18n-ph="project.search_folders" placeholder="搜索文件夹..." style="width:180px;" oninput="doSearch()">
+    <select class="btn btn-sm" id="folderSort" onchange="doSearch()" style="width:auto;">
+      <option value="pending" data-i18n="project.sort_pending">待审数 ↓</option>
+      <option value="name" data-i18n="project.sort_name">名称 A-Z</option>
+      <option value="progress" data-i18n="project.sort_progress">进度 ↓</option>
+    </select>
+  </div>
+</div>
+<div class="folder-grid" id="folderGrid"></div>
+<div class="pagination" id="pagination">
+  <button class="btn btn-sm" id="prevPage" onclick="goPage(-1)">←</button>
+  <span class="page-info" id="pageInfo">1 / 10</span>
+  <button class="btn btn-sm" id="nextPage" onclick="goPage(1)">→</button>
+  <input type="number" id="jumpPage" min="1" style="width:50px;padding:4px 6px;text-align:center;"
+    onkeydown="if(event.key==='Enter')jumpToPage()">
+  <button class="btn btn-sm" onclick="jumpToPage()" data-i18n="project.jump">跳转</button>
+</div>
+
+<!-- ═══ 数据注入 + 脚本加载 ═══ -->
+<script>
+window.__PROJECT__ = {
+  pid: {{ project.id | tojson }},
+  status: {{ project.status }},
+  total: {{ total_images }},
+  labeled: {{ labeled }},
+  reviewed: {{ reviewed }},
+  passedBoxes: {{ passed_boxes }},
+  rejectedBoxes: {{ rejected_boxes }},
+  passedImages: {{ passed_images }},
+  rejectedImages: {{ rejected_images }},
+  importing: {{ 'true' if importing else 'false' }},
+  defaultLaPrompt: {{ (ov.get('la_prompt') or default_la_prompt) | tojson }},
+  defaultReviewPrompt: {{ (ov.get('review_prompt') or default_review_prompt) | tojson }},
+  folders: [
+    {% for f in folders -%}
+    {name:{{ f.name | tojson }}, images:{{ f.images }}, labeled:{{ f.labeled }}, reviewed:{{ f.reviewed }},
+     passed:{{ f.passed }}, rejected:{{ f.rejected }}, pending:{{ f.pending }},
+     pct:{{ (f.labeled / f.images * 100)|round if f.images > 0 else 0 }} }{% if not loop.last %},{% endif %}
+    {%- endfor %}
+  ]
+};
+</script>
+<script src="/static/project.js"></script>
+{% endblock %}
