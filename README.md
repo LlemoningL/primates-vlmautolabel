@@ -18,7 +18,7 @@ Flow: folder photos → LA-3B head detection → geometric pre-filter → Qwen3-
 
 ## Example input
 
-5 × ring-tailed lemur + 5 × golden snub-nosed monkey (EXIF stripped). A real run detected 9 head boxes, all auto-passed:
+Top row: 5 × Rhinopithecus roxellana; bottom row: 5 × Lemur catta (EXIF stripped). A real run detected 9 head boxes, all auto-passed:
 
 ![Example input photos](docs/assets/showcase_input.jpg)
 
