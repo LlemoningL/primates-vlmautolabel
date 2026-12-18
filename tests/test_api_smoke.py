@@ -87,3 +87,82 @@ def test_health_and_project_lifecycle(client, tmp_path):
 
 def test_export_missing_project_404(client):
     assert client.get("/api/projects/nope/export").status_code == 404
+
+
+def test_queue_status_filters_and_validation(client, tmp_path):
+    """035/036: queue page accepts auto_rejected/auto_passed filters; set-status validates."""
+    root = tmp_path / "photos2"
+    (root / "sp").mkdir(parents=True)
+    from PIL import Image
+    Image.new("RGB", (64, 64), (100, 100, 100)).save(root / "sp" / "0.jpg")
+    r = client.post("/api/projects", data={"name": "q", "data_path": str(root), "target": "head"})
+    pid = str(r.url).rstrip("/").split("/")[-1]
+    import time
+    for _ in range(50):
+        if db.count_total_images(pid) == 1:
+            break
+        time.sleep(0.2)
+    img = db.get_project_images(pid)[0]
+    db.create_annotation(img["id"], "sp", 0.3, 0.3, 0.6, 0.6, status=db.STATUS_AUTO_REJECTED)
+    db.create_annotation(img["id"], "sp", 0.35, 0.35, 0.55, 0.55, status=db.STATUS_AUTO_PASSED)
+
+    for status in ("pending", "reviewed", "all", "auto_rejected", "auto_passed"):
+        r = client.get(f"/project/{pid}/review-queue", params={"status": status})
+        assert r.status_code == 200, status
+    # auto_rejected page must surface the rejected box count badge
+    r = client.get(f"/project/{pid}/review-queue", params={"status": "auto_rejected"})
+    assert "badge-danger" in r.text
+
+    # set-status validation (040: 0-7 only)
+    anns = db.get_image_annotations(img["id"])
+    aid = anns[0]["id"]
+    assert client.post(f"/api/annotations/{aid}/set-status", data={"status": 99}).status_code == 400
+    assert client.post(f"/api/annotations/{aid}/set-status", data={"status": 4}).status_code == 200
+
+
+def test_batch_save_malformed_items_skipped(client, tmp_path):
+    """040-M10-adjacent: malformed entries are skipped, valid ones applied."""
+    root = tmp_path / "photos3"
+    (root / "sp").mkdir(parents=True)
+    from PIL import Image
+    Image.new("RGB", (64, 64), (100, 100, 100)).save(root / "sp" / "0.jpg")
+    r = client.post("/api/projects", data={"name": "q3", "data_path": str(root), "target": "head"})
+    pid = str(r.url).rstrip("/").split("/")[-1]
+    import time
+    for _ in range(50):
+        if db.count_total_images(pid) == 1:
+            break
+        time.sleep(0.2)
+    img = db.get_project_images(pid)[0]
+    aid = db.create_annotation(img["id"], "sp", 0.3, 0.3, 0.6, 0.6,
+                               status=db.STATUS_PENDING_HUMAN)
+    actions = json.dumps([
+        {"id": aid, "action": "pass"},
+        {"no_id": True},                      # malformed → skipped
+        {"id": aid, "action": "unknown_op"},  # known id, unknown op → no-op
+    ])
+    r = client.post("/api/annotations/batch-save", data={"actions": actions})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["skipped"] == 1
+    ann = db.get_image_annotations(img["id"])[0]
+    assert ann["status"] == db.STATUS_HUMAN_PASSED
+
+
+def test_prompt_save_roundtrip(client, tmp_path):
+    """033: la_prompt (instruction template) + review_prompt persist via the prompt API."""
+    root = tmp_path / "photos4"
+    (root / "sp").mkdir(parents=True)
+    from PIL import Image
+    Image.new("RGB", (64, 64), (100, 100, 100)).save(root / "sp" / "0.jpg")
+    r = client.post("/api/projects", data={"name": "q4", "data_path": str(root), "target": "head"})
+    pid = str(r.url).rstrip("/").split("/")[-1]
+    r = client.post(f"/api/projects/{pid}/prompt", data={
+        "target": "head", "batch_size": 4, "review_batch_size": 2,
+        "chunk_size": 5000, "crop_size": 448, "conf_pass": 0.97, "conf_reject": 0.5,
+        "la_prompt": "Detect the", "review_prompt": "自定义审核提示",
+    })
+    assert r.status_code == 200
+    po = db.get_project(pid)["prompt_overrides"]
+    assert po["la_prompt"] == "Detect the"
+    assert po["review_prompt"] == "自定义审核提示"

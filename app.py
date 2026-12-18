@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import threading
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from queue import Queue, Empty
 
@@ -22,9 +23,11 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 class _MinuteRotatingHandler(logging.FileHandler):
     """按分钟旋转：同一分钟内的日志追加到同一个文件，新分钟创建新文件。
     文件名格式: vlm_YYYYMMDD_HHMM.log (如 vlm_20260708_1532.log)
+    多线程安全：emit 加锁（管道/审核/HTTP 线程并发写日志时防止轮转竞争）。
     """
     def __init__(self):
         self._current_slot = None
+        self._rotate_lock = threading.Lock()
         super().__init__(str(self._log_path()), encoding="utf-8")
 
     @staticmethod
@@ -33,13 +36,14 @@ class _MinuteRotatingHandler(logging.FileHandler):
         return LOG_DIR / f"vlm_{ts}.log"
 
     def emit(self, record):
-        slot = _MinuteRotatingHandler._log_path()
-        if slot != self._current_slot:
-            self._current_slot = slot
-            self.close()
-            self.baseFilename = str(slot)
-            self._open()
-        super().emit(record)
+        with self._rotate_lock:
+            slot = _MinuteRotatingHandler._log_path()
+            if slot != self._current_slot:
+                self._current_slot = slot
+                self.close()
+                self.baseFilename = str(slot)
+                self._open()
+            super().emit(record)
 
 LOG_FMT = "%(asctime)s.%(msecs)03d [%(levelname)-5s] %(filename)s:%(lineno)d %(funcName)s | %(message)s"
 logging.basicConfig(
@@ -67,12 +71,13 @@ from database import *
 from PIL import Image
 import torch
 from inference import (la_detect, qwen_review, qwen_review_batch, unload_la, unload_qwen,
-                       PROMPT_PREFIX, get_gpu_memory_gb, get_la_model_path, set_la_model_path,
+                       PROMPT_PREFIX, LA_OFFICIAL_PROMPT, get_gpu_memory_gb,
+                       get_la_model_path, set_la_model_path,
                        get_qwen_model_path, set_qwen_model_path,
                        crop_head, draw_target_box, CROP_SIZE, CROP_EXPAND, SCORE_MAP,
                        _build_review_message, SYSTEM_MSG, save_hard_sample,
                        DEFAULT_REVIEW_PROMPT)
-from bbox_utils import geo_filter
+from bbox_utils import geo_filter, geo_filter_detail
 from bbox_utils import nms
 
 MAX_BOXES_PER_IMAGE = 80
@@ -83,6 +88,10 @@ _importing: set[str] = set()          # pids with import still running
 _import_totals: dict[str, int] = {}   # pid → expected total after rglob scan
 _cancel_events: dict[str, threading.Event] = {}  # pid → cancel signal
 _task_lock = threading.Lock()
+# 042 熔断: 连续批失败计数 — 模型损坏/缺失时避免无限重试循环
+# (事故: 导入顺序回归导致每批失败, 管道以 3次/秒 空转 25+ 分钟刷日志 churn 状态)
+_consec_fails: dict[str, int] = {}
+_MAX_CONSEC_BATCH_FAILS = 5
 
 # Templates & static
 HERE = Path(__file__).parent
@@ -121,34 +130,22 @@ async def project_detail(request: Request, pid: str):
     if not project:
         raise HTTPException(404, "Project not found")
     folders = get_folder_stats(pid)
-    total = count_total_images(pid)
-    # Count label/review done
+    # 040-M5: 统计合并 — images 3 查询→1, annotations 5 查询→1 (rejected_images 保留原样)
     with get_conn() as c:
-        labeled = c.execute(
-            "SELECT COUNT(*) FROM images WHERE project_id=? AND label_status=2", (pid,)
-        ).fetchone()[0]
-        reviewed = c.execute(
-            "SELECT COUNT(*) FROM images WHERE project_id=? AND review_status=2", (pid,)
-        ).fetchone()[0]
-        total_pending = c.execute(
-            "SELECT COUNT(*) FROM annotations a JOIN images i ON a.image_id=i.id WHERE i.project_id=? AND a.status=4",
-            (pid,),
-        ).fetchone()[0]
-        # 框级统计
-        passed_boxes = c.execute(
-            "SELECT COUNT(*) FROM annotations a JOIN images i ON a.image_id=i.id "
-            "WHERE i.project_id=? AND a.status IN (2,5,7)", (pid,)
-        ).fetchone()[0]
-        rejected_boxes = c.execute(
-            "SELECT COUNT(*) FROM annotations a JOIN images i ON a.image_id=i.id "
-            "WHERE i.project_id=? AND a.status IN (3,6)", (pid,)
-        ).fetchone()[0]
-        # 图片级统计：至少有一个通过框的图
-        passed_images = c.execute(
-            "SELECT COUNT(DISTINCT i.id) FROM images i "
-            "JOIN annotations a ON a.image_id=i.id "
-            "WHERE i.project_id=? AND a.status IN (2,5,7)", (pid,)
-        ).fetchone()[0]
+        r = c.execute(
+            "SELECT COUNT(*), SUM(label_status=2), SUM(review_status=2) FROM images WHERE project_id=?",
+            (pid,)).fetchone()
+        total, labeled, reviewed = r[0], r[1] or 0, r[2] or 0
+        a = c.execute(
+            "SELECT SUM(a.status=4), SUM(a.status IN (2,5,7)), SUM(a.status IN (3,6)),"
+            " COUNT(DISTINCT CASE WHEN a.status IN (2,5,7) THEN i.id END),"
+            " SUM(CASE WHEN a.confidence IS NOT NULL THEN 1 ELSE 0 END), COUNT(a.id)"
+            " FROM annotations a JOIN images i ON a.image_id=i.id WHERE i.project_id=?",
+            (pid,)).fetchone()
+        total_pending = a[0] or 0
+        passed_boxes = a[1] or 0
+        rejected_boxes = a[2] or 0
+        passed_images = a[3] or 0
         # 图片级统计：所有框都拒绝的图（有框, 没有通过/待审, 但存在拒绝）
         rejected_images = c.execute(
             "SELECT COUNT(DISTINCT i.id) FROM images i "
@@ -161,6 +158,8 @@ async def project_detail(request: Request, pid: str):
     with _task_lock:
         importing = pid in _importing
         expected = _import_totals.get(pid, total)
+    # 置信度覆盖率 (035-P3): 模型是否输出置信度 — 0 时 UI 提示阈值暂不生效
+    conf_coverage = (a[4] or 0) / a[5] if a[5] else 0.0
     # 默认标注提示词：PROMPT_PREFIX + target
     po = project.get("prompt_overrides") or {}
     det_target = po.get("target", "head") if isinstance(po, dict) else "head"
@@ -178,7 +177,14 @@ async def project_detail(request: Request, pid: str):
         "rejected_images": rejected_images,
         "importing": importing,
         "default_review_prompt": DEFAULT_REVIEW_PROMPT,
-        "default_la_prompt": PROMPT_PREFIX + det_target.strip() + ".",
+        "default_la_prompt": PROMPT_PREFIX + " " + det_target.strip() + ".",
+        "conf_coverage": conf_coverage,
+        # 标注指令模板（前端下拉选项 + 实时预览用，勿在前端写死）:
+        #   la_prompt_template = 默认指令; la_official_prompt = LA-3B 官方模板(可选);
+        #   la_prompt_saved = 项目当前已保存的指令(空串表示未自定义)
+        "la_prompt_template": PROMPT_PREFIX,
+        "la_official_prompt": LA_OFFICIAL_PROMPT,
+        "la_prompt_saved": (po.get("la_prompt", "") or "").strip() if isinstance(po, dict) else "",
     })
 
 
@@ -193,18 +199,35 @@ async def review_image(request: Request, pid: str, image_id: str,
         raise HTTPException(404, "Image not found in this project")
     annotations = get_image_annotations(image_id)
 
-    # Build nav list (queue, folder-scoped, or full project)
-    if queue == "1":
-        nav_items = get_review_queue_ids(pid)
-        # 全量队列快照传给前端（用于 sessionStorage 持久化导航）
-        queue_nav_ids = [n["id"] for n in nav_items]
-        # 不再自动重定向跳转—让用户停留当前页，由客户端缓存控制导航
+    # Build nav list — 按浏览上下文 (036): 队列页的状态筛选/文件夹筛选都会传入,
+    # 工作台导航与当前上下文一致, 不再串队列。
+    # queue: ""=全部图, "1"=待审, "reviewed"/"all"/"auto_rejected"/"auto_passed"=对应筛选;
+    # folder 非空时与上述条件取交集。
+    _STATUS_FILTER_SQL = {
+        "1": "a.status = 4",
+        "reviewed": "a.status IN (5,6,7)",
+        "all": "a.status IN (4,5,6,7)",
+        "auto_rejected": "a.status = 3",
+        "auto_passed": "a.status = 2",
+    }
+    queue_nav_ids = []
+    if queue in _STATUS_FILTER_SQL:
+        sql = ("SELECT DISTINCT i.id FROM images i JOIN annotations a ON a.image_id=i.id "
+               "WHERE i.project_id=? AND " + _STATUS_FILTER_SQL[queue])
+        params = [pid]
+        if folder:
+            sql += " AND i.file_name LIKE ? ESCAPE '\\'"
+            params.append(like_folder_pattern(folder))
+        sql += " ORDER BY i.file_name"
+        with get_conn() as c:
+            queue_nav_ids = [r[0] for r in c.execute(sql, params).fetchall()]
+        nav_items = [{"id": i} for i in queue_nav_ids]
     elif folder:
         # Scope navigation to images in a specific folder
         with get_conn() as c:
             rows = c.execute(
-                "SELECT id FROM images WHERE project_id=? AND file_name LIKE ? ORDER BY file_name",
-                (pid, folder + "/%"),
+                "SELECT id FROM images WHERE project_id=? AND file_name LIKE ? ESCAPE '\\' ORDER BY file_name",
+                (pid, like_folder_pattern(folder)),
             ).fetchall()
         nav_items = [{"id": r[0]} for r in rows]
     else:
@@ -214,13 +237,24 @@ async def review_image(request: Request, pid: str, image_id: str,
     prev_id = nav_items[idx - 1]["id"] if idx > 0 else None
     next_id = nav_items[idx + 1]["id"] if idx + 1 < len(nav_items) else None
 
-    # Build query string for prev/next links
-    if queue == "1":
-        nav_query = "queue=1"
+    # Build query string for prev/next links (URL 编码 folder, 036)
+    import urllib.parse as _up
+    if queue in _STATUS_FILTER_SQL:
+        _parts = ["queue=" + ("1" if queue == "1" else queue)]
+        if folder:
+            _parts.append("folder=" + _up.quote(folder))
+        nav_query = "&".join(_parts)
     elif folder:
-        nav_query = "folder=" + folder
+        nav_query = "folder=" + _up.quote(folder)
     else:
         nav_query = ""
+    # sessionStorage 导航缓存的上下文键 (不同筛选/文件夹互不污染, 036)
+    if queue in _STATUS_FILTER_SQL:
+        nav_context = "q:" + queue + ":" + folder
+    elif folder:
+        nav_context = "f:" + folder
+    else:
+        nav_context = "all"
 
     # Class label from subfolder name
     image_class = image["file_name"].split("/")[0] if "/" in image["file_name"] else ""
@@ -230,9 +264,9 @@ async def review_image(request: Request, pid: str, image_id: str,
             (pid,),
         ).fetchone()[0]
 
-    # 客户端用 sessionStorage 持久化导航，所以 prev/next 改为 JS 驱动
-    # 但服务端仍算一份作为兜底
-    queue_nav_json = json.dumps(queue_nav_ids) if queue == "1" else "[]"
+    # 客户端用 sessionStorage 持久化导航（按上下文隔离键），所以 prev/next 改为 JS 驱动
+    # 但服务端仍算一份作为兜底 — 所有队列类上下文都下发快照 (036)
+    queue_nav_json = json.dumps(queue_nav_ids) if queue in _STATUS_FILTER_SQL else "[]"
 
     return templates.TemplateResponse(request, "review.html", {
         "project": project,
@@ -241,10 +275,11 @@ async def review_image(request: Request, pid: str, image_id: str,
         "prev_id": prev_id,
         "next_id": next_id,
         "image_url": f"/api/images/{image_id}/file?max_size=1200",
-        "queue_src": "queue" if queue == "1" else "project",
+        "queue_src": "queue" if queue in _STATUS_FILTER_SQL else "project",
         "img_idx": str(idx + 1) if idx >= 0 else "?",
         "img_total": str(len(nav_items)),
         "nav_query": nav_query,
+        "nav_context": nav_context,
         "image_class": image_class,
         "pending_count": pending_count,
         "queue_nav_json": queue_nav_json,
@@ -290,8 +325,8 @@ async def api_create_project(
             logger.info(f"项目 {pid[:8]} 导入开始: {len(files)} 张图片")
             with _task_lock:
                 _import_totals[pid] = len(files)
-            # Bulk insert in batches of 2000
-            BATCH = 50000
+            # Bulk insert in batches of 10000 (040-M3: 缩短写锁持有)
+            BATCH = 10000
             for i in range(0, len(files), BATCH):
                 batch = files[i:i + BATCH]
                 try:
@@ -319,6 +354,12 @@ async def api_delete_project(pid: str):
         raise HTTPException(404)
     with get_conn() as c:
         c.execute("DELETE FROM projects WHERE id=?", (pid,))
+    # 040-L4: 清理导出产物 (目录 + zip), 避免孤儿文件堆积
+    shutil.rmtree(HERE / "data" / f"export_{pid}", ignore_errors=True)
+    try:
+        (HERE / "data" / f"export_{pid}.zip").unlink(missing_ok=True)
+    except OSError:
+        pass
     return RedirectResponse("/", status_code=303)
 
 
@@ -567,6 +608,7 @@ async def api_run_annotation(pid: str):
     batch_size = int(overrides.get("batch_size", 4)) if isinstance(overrides, dict) else 4
     batch_size = min(batch_size, 16)
     chunk_size = int(overrides.get("chunk_size", 5000)) if isinstance(overrides, dict) else 5000
+    la_prompt = str(overrides.get("la_prompt", "") or "").strip() if isinstance(overrides, dict) else ""
 
     update_project_status(pid, PROJ_LABELING)
 
@@ -576,7 +618,7 @@ async def api_run_annotation(pid: str):
 
     def task():
         try:
-            _run_annotation(pid, project["classes"], target, batch_size, chunk_size, cancel_evt)
+            _run_annotation(pid, project["classes"], target, batch_size, chunk_size, cancel_evt, la_prompt)
             update_project_status(pid, PROJ_REVIEWING)
         except Exception as e:
             import traceback
@@ -586,6 +628,7 @@ async def api_run_annotation(pid: str):
             with _task_lock:
                 _running_tasks.discard(pid)
                 _cancel_events.pop(pid, None)
+            _consec_fails.pop(pid, None)  # 042: 计数器生命周期随任务
             unload_la()
 
     threading.Thread(target=task, daemon=True).start()
@@ -655,6 +698,7 @@ async def review_queue_page(request: Request, pid: str, folder: str = Query(""),
         raise HTTPException(404, "Project not found")
     items = get_review_queue(pid, sort=sort, folder=folder, limit=500, status_filter=status)
     folders = get_folder_stats(pid)
+    counts = get_queue_filter_counts(pid)
     return templates.TemplateResponse(request, "review_queue.html", {
         "project": project,
         "items": items,
@@ -662,6 +706,7 @@ async def review_queue_page(request: Request, pid: str, folder: str = Query(""),
         "filter_folder": folder,
         "sort": sort,
         "status_filter": status,
+        "counts": counts,
     })
 
 
@@ -698,28 +743,39 @@ async def api_batch_save(actions: str = Form(...)):
         items = _json.loads(actions)
     except Exception:
         raise HTTPException(400, "Invalid JSON")
-    with get_conn() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        for item in items:
-            aid = item["id"]
-            action = item["action"]
-            if action == "pass":
-                conn.execute("UPDATE annotations SET status=? WHERE id=?", (STATUS_HUMAN_PASSED, aid))
-            elif action == "reject":
-                conn.execute("UPDATE annotations SET status=? WHERE id=?", (STATUS_HUMAN_REJECTED, aid))
-            elif action == "delete":
-                conn.execute("DELETE FROM annotations WHERE id=?", (aid,))
-            elif action == "modify":
-                x1, y1, x2, y2 = item["x1"], item["y1"], item["x2"], item["y2"]
-                old = conn.execute("SELECT x1,y1,x2,y2 FROM annotations WHERE id=?", (aid,)).fetchone()
-                if old:
-                    orig = _json.dumps({"x1": old[0], "y1": old[1], "x2": old[2], "y2": old[3]})
-                    conn.execute(
-                        "UPDATE annotations SET x1=?,y1=?,x2=?,y2=?,status=?,modified_from=? WHERE id=?",
-                        (x1, y1, x2, y2, STATUS_HUMAN_MODIFIED, orig, aid),
-                    )
-        conn.execute("COMMIT")
-    return {"status": "ok", "saved": len(items)}
+    if not isinstance(items, list):
+        raise HTTPException(400, "actions must be a JSON array")
+    skipped = [0]
+
+    def _tx():  # 040-M3: 整事务 retry_on_locked (写锁竞争退避重试)
+        skipped[0] = 0
+        with get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for item in items:
+                if not isinstance(item, dict) or "id" not in item or "action" not in item:
+                    skipped[0] += 1
+                    continue
+                aid = item["id"]
+                action = item["action"]
+                if action == "pass":
+                    conn.execute("UPDATE annotations SET status=? WHERE id=?", (STATUS_HUMAN_PASSED, aid))
+                elif action == "reject":
+                    conn.execute("UPDATE annotations SET status=? WHERE id=?", (STATUS_HUMAN_REJECTED, aid))
+                elif action == "delete":
+                    conn.execute("DELETE FROM annotations WHERE id=?", (aid,))
+                elif action == "modify":
+                    x1, y1, x2, y2 = item["x1"], item["y1"], item["x2"], item["y2"]
+                    old = conn.execute("SELECT x1,y1,x2,y2 FROM annotations WHERE id=?", (aid,)).fetchone()
+                    if old:
+                        orig = _json.dumps({"x1": old[0], "y1": old[1], "x2": old[2], "y2": old[3]})
+                        conn.execute(
+                            "UPDATE annotations SET x1=?,y1=?,x2=?,y2=?,status=?,modified_from=? WHERE id=?",
+                            (x1, y1, x2, y2, STATUS_HUMAN_MODIFIED, orig, aid),
+                        )
+            conn.execute("COMMIT")
+
+    retry_on_locked(_tx)
+    return {"status": "ok", "saved": len(items) - skipped[0], "skipped": skipped[0]}
 
 
 @app.post("/api/annotations/{aid}/delete")
@@ -749,11 +805,21 @@ async def api_create_annotation(image_id: str, class_name: str = Form(...),
 @app.post("/api/annotations/{aid}/set-status")
 async def api_set_annotation_status(aid: str, status: int = Form(...)):
     """Set annotation status (for review: S=mark unsure, R=reset to pending)."""
+    if status not in range(0, 8):  # 合法标注状态 0-7
+        raise HTTPException(400, f"Invalid status: {status}")
     update_annotation_status(aid, status)
     return {"status": "ok"}
 
 
 # ── API: Image serving ───────────────────────────────────────────────────
+
+# 040-L7: 缩放结果 LRU 缓存 — 同一张图会被封面/队列/工作台反复请求,
+# 避免重复 PIL 解码+缩放 (2400×1080 原图解码是主要 CPU 开销)。
+# 键含 mtime_ns: 文件被替换自动失效。上限 200 张 (~10-20MB)。
+_IMG_CACHE: "OrderedDict" = OrderedDict()
+_IMG_CACHE_MAX = 200
+_IMG_CACHE_LOCK = threading.Lock()
+
 
 @app.get("/api/images/{image_id}/file")
 async def api_image_file(image_id: str, max_size: int = Query(0)):
@@ -768,6 +834,13 @@ async def api_image_file(image_id: str, max_size: int = Query(0)):
         raise HTTPException(404, f"Image file not found: {img_path}")
     if max_size > 0:
         try:
+            _st = img_path.stat()
+            _key = (str(img_path), _st.st_mtime_ns, max_size)
+            with _IMG_CACHE_LOCK:
+                _hit = _IMG_CACHE.get(_key)
+                if _hit is not None:
+                    _IMG_CACHE.move_to_end(_key)
+                    return __import__("fastapi").responses.Response(content=_hit, media_type="image/jpeg")
             from PIL import Image
             img = Image.open(img_path)
             w, h = img.size
@@ -776,8 +849,12 @@ async def api_image_file(image_id: str, max_size: int = Query(0)):
                 img = img.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
                 buf = __import__("io").BytesIO()
                 img.save(buf, format="JPEG", quality=85)
-                buf.seek(0)
-                return __import__("fastapi").responses.Response(content=buf.read(), media_type="image/jpeg")
+                _data = buf.getvalue()
+                with _IMG_CACHE_LOCK:
+                    _IMG_CACHE[_key] = _data
+                    while len(_IMG_CACHE) > _IMG_CACHE_MAX:
+                        _IMG_CACHE.popitem(last=False)
+                return __import__("fastapi").responses.Response(content=_data, media_type="image/jpeg")
         except Exception:
             pass
     return FileResponse(str(img_path))
@@ -786,10 +863,17 @@ async def api_image_file(image_id: str, max_size: int = Query(0)):
 @app.get("/api/folder-images/{pid}")
 async def api_folder_images(pid: str, folder: str = Query(...),
                             offset: int = Query(0), limit: int = Query(50)):
-    """Return images in a specific folder for the tree view. Supports pagination."""
-    imgs = get_folder_images(pid, folder)
-    total = len(imgs)
-    page = imgs[offset:offset + limit]
+    """Return images in a specific folder for the tree view. Supports pagination.
+
+    分页在 SQL 层完成 (LIMIT/OFFSET), 避免大文件夹全量加载。
+    """
+    limit = max(1, min(limit, 500))
+    with get_conn() as c:
+        total = c.execute(
+            "SELECT COUNT(*) FROM images WHERE project_id=? AND file_name LIKE ? ESCAPE '\\'",
+            (pid, like_folder_pattern(folder)),
+        ).fetchone()[0]
+    page = get_folder_images(pid, folder, limit=limit, offset=offset)
     return {
         "total": total,
         "items": [{
@@ -805,19 +889,28 @@ async def api_folder_images(pid: str, folder: str = Query(...),
 
 @app.get("/api/folder-covers/{pid}")
 async def api_folder_covers(pid: str):
-    """Return {folder_name: first_image_id} for all folders in a project."""
-    covers: dict[str, str] = {}
-    from collections import OrderedDict
+    """Return {folder_name: first_image_id} for all folders in a project.
+
+    040-M4: SQL 窗口函数每文件夹取首图 — 不再全表拉行到 Python 循环
+    (大规模项目 26 万+ 行实测显著降低耗时与内存峰值)。语义与旧版一致:
+    文件夹 = 路径首段; 无斜杠文件以自身名为键; 同文件夹按 file_name 序取首。
+    """
     with get_conn() as c:
-        rows = c.execute(
-            "SELECT file_name, id FROM images WHERE project_id=? ORDER BY file_name",
-            (pid,),
-        ).fetchall()
-    for fn, iid in rows:
-        folder = fn.split("/")[0]
-        if folder and folder not in covers:
-            covers[folder] = iid
-    return covers
+        rows = c.execute("""
+            SELECT folder, id FROM (
+                SELECT (CASE WHEN instr(file_name, '/') > 0
+                             THEN substr(file_name, 1, instr(file_name, '/') - 1)
+                             ELSE file_name END) AS folder,
+                       id,
+                       row_number() OVER (
+                           PARTITION BY (CASE WHEN instr(file_name, '/') > 0
+                                              THEN substr(file_name, 1, instr(file_name, '/') - 1)
+                                              ELSE file_name END)
+                           ORDER BY file_name) AS rn
+                FROM images WHERE project_id=?
+            ) WHERE rn = 1
+        """, (pid,)).fetchall()
+    return {r["folder"]: r["id"] for r in rows}
 
 
 @app.get("/api/projects/{pid}/status")
@@ -825,26 +918,20 @@ async def api_project_status(pid: str):
     project = get_project(pid)
     if not project:
         raise HTTPException(404)
-    total = count_total_images(pid)
+    # 040-M5: 统计合并 (轮询接口, 查询数 7→3)
     with get_conn() as c:
-        labeled = c.execute(
-            "SELECT COUNT(*) FROM images WHERE project_id=? AND label_status=2", (pid,)
-        ).fetchone()[0]
-        reviewed = c.execute(
-            "SELECT COUNT(*) FROM images WHERE project_id=? AND review_status=2", (pid,)
-        ).fetchone()[0]
-        passed_boxes = c.execute(
-            "SELECT COUNT(*) FROM annotations a JOIN images i ON a.image_id=i.id "
-            "WHERE i.project_id=? AND a.status IN (2,5,7)", (pid,)
-        ).fetchone()[0]
-        rejected_boxes = c.execute(
-            "SELECT COUNT(*) FROM annotations a JOIN images i ON a.image_id=i.id "
-            "WHERE i.project_id=? AND a.status IN (3,6)", (pid,)
-        ).fetchone()[0]
-        passed_images = c.execute(
-            "SELECT COUNT(DISTINCT i.id) FROM images i JOIN annotations a ON a.image_id=i.id "
-            "WHERE i.project_id=? AND a.status IN (2,5,7)", (pid,)
-        ).fetchone()[0]
+        r = c.execute(
+            "SELECT COUNT(*), SUM(label_status=2), SUM(review_status=2) FROM images WHERE project_id=?",
+            (pid,)).fetchone()
+        total, labeled, reviewed = r[0], r[1] or 0, r[2] or 0
+        a = c.execute(
+            "SELECT SUM(a.status IN (2,5,7)), SUM(a.status IN (3,6)),"
+            " COUNT(DISTINCT CASE WHEN a.status IN (2,5,7) THEN i.id END)"
+            " FROM annotations a JOIN images i ON a.image_id=i.id WHERE i.project_id=?",
+            (pid,)).fetchone()
+        passed_boxes = a[0] or 0
+        rejected_boxes = a[1] or 0
+        passed_images = a[2] or 0
         rejected_images = c.execute(
             "SELECT COUNT(DISTINCT i.id) FROM images i JOIN annotations a ON a.image_id=i.id "
             "WHERE i.project_id=? AND a.status IN (3,6) "
@@ -942,7 +1029,7 @@ def import_images_from_folder(project_id: str, folder: str) -> int:
         if f.is_file() and f.suffix.lower() in exts
     ]
     count = 0
-    BATCH = 50000
+    BATCH = 10000  # 040-M3
     for i in range(0, len(files), BATCH):
         batch = files[i:i + BATCH]
         count += bulk_import_images(project_id, [
@@ -970,6 +1057,18 @@ def _run_annotation(pid: str, labels: list[str], target: str = "",
     root = Path(project["data_root_path"])
     detection_target = target.strip() or "object"
     MAX_PX = 1024
+
+    def _fail_batch(iids, msg):
+        """批失败: 标图片失败 + 累计计数; 连续失败达阈值抛熔断 (042)。"""
+        logger.error(msg)
+        for iid in iids:
+            with get_conn() as c:
+                c.execute("UPDATE images SET label_status=3 WHERE id=?", (iid,))
+        _consec_fails[pid] = _consec_fails.get(pid, 0) + 1
+        if _consec_fails[pid] >= _MAX_CONSEC_BATCH_FAILS:
+            raise RuntimeError(
+                f"标注熔断: pid={pid[:8]} 连续 {_consec_fails[pid]} 批失败, 中止本轮 "
+                f"(请检查模型路径/GPU 状态; 任一批成功后计数自动清零)")
 
     # Reset stuck processing images (killed mid-task)
     with get_conn() as c:
@@ -1047,8 +1146,10 @@ def _run_annotation(pid: str, labels: list[str], target: str = "",
             continue
 
         # ── Start prefetching NEXT batch in background ──
+        # 注意: 下一批将超出本轮 chunk 限制时不再预取, 避免白加载一批图
         next_start = batch_start + batch_size
-        if next_start < len(pending):
+        chunk_hit = chunk_size > 0 and next_start >= chunk_size
+        if next_start < len(pending) and not chunk_hit:
             next_slice = pending[next_start:next_start + batch_size]
             pf_holder = []
             prefetch_thread = threading.Thread(
@@ -1064,13 +1165,10 @@ def _run_annotation(pid: str, labels: list[str], target: str = "",
             all_results = la_detect(batch_imgs, detection_target, prompt_prefix=la_prompt)
             torch.cuda.empty_cache()
         except Exception as e:
-            logger.error(f"LA-3B 批检测失败 (batch_size={len(batch_ids)}): {e}")
             torch.cuda.empty_cache()
-            for iid in batch_ids:
-                with get_conn() as c:
-                    c.execute("UPDATE images SET label_status=3 WHERE id=?", (iid,))
             if prefetch_thread:
                 prefetch_thread.join()
+            _fail_batch(batch_ids, f"LA-3B 批检测失败 (batch_size={len(batch_ids)}): {e}")
             continue
 
         # ── Wait for prefetch to finish ──
@@ -1081,31 +1179,34 @@ def _run_annotation(pid: str, labels: list[str], target: str = "",
         # ── Parse and save results for this batch (single transaction) ──
         batch_ok = 0; batch_fail = 0; batch_boxes = 0
         try:
-            with get_conn() as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                for im_idx, (iid, label) in enumerate(zip(batch_ids, batch_labels)):
-                    boxes = all_results[im_idx]
-                    if len(boxes) > 0:
-                        boxes = nms(boxes, iou_threshold=0.5)
-                        boxes = boxes[:MAX_BOXES_PER_IMAGE]
-                    for box in boxes:
-                        conn.execute(
-                            "INSERT INTO annotations (id, image_id, class_name, x1, y1, x2, y2, confidence, status) "
-                            "VALUES (?,?,?,?,?,?,?,?,?)",
-                            (str(uuid.uuid4()), iid, label if label else box["class_name"],
-                             box["bbox"][0], box["bbox"][1], box["bbox"][2], box["bbox"][3],
-                             box.get("confidence"), STATUS_AUTO_LABELED)
-                        )
-                    conn.execute("UPDATE images SET label_status=2, processed=1 WHERE id=?", (iid,))
-                    processed += 1; batch_ok += 1; batch_boxes += len(boxes)
-                conn.execute("COMMIT")
+            def _tx():  # 040-M3: 写锁竞争退避重试 (回滚后重试安全, UUID 每轮重新生成)
+                n_boxes = 0
+                with get_conn() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    for im_idx, (iid, label) in enumerate(zip(batch_ids, batch_labels)):
+                        boxes = all_results[im_idx]
+                        if len(boxes) > 0:
+                            boxes = nms(boxes, iou_threshold=0.5)
+                            boxes = boxes[:MAX_BOXES_PER_IMAGE]
+                        for box in boxes:
+                            conn.execute(
+                                "INSERT INTO annotations (id, image_id, class_name, x1, y1, x2, y2, confidence, status) "
+                                "VALUES (?,?,?,?,?,?,?,?,?)",
+                                (str(uuid.uuid4()), iid, label if label else box["class_name"],
+                                 box["bbox"][0], box["bbox"][1], box["bbox"][2], box["bbox"][3],
+                                 box.get("confidence"), STATUS_AUTO_LABELED)
+                            )
+                        conn.execute("UPDATE images SET label_status=2, processed=1 WHERE id=?", (iid,))
+                        n_boxes += len(boxes)
+                    conn.execute("COMMIT")
+                return n_boxes
+            batch_boxes = retry_on_locked(_tx)
+            processed += len(batch_ids); batch_ok += len(batch_ids)
         except Exception as e:
-            logger.error(f"标注批写入失败 (batch_size={len(batch_ids)}): {e}")
-            for iid in batch_ids:
-                with get_conn() as c:
-                    c.execute("UPDATE images SET label_status=3 WHERE id=?", (iid,))
+            _fail_batch(batch_ids, f"标注批写入失败 (batch_size={len(batch_ids)}): {e}")
             continue
 
+        _consec_fails[pid] = 0  # 批成功 → 熔断计数清零 (042)
         logger.info(f"pid={pid[:8]} 标注 batch=#{batch_num} imgs={batch_ok}/{batch_ok+batch_fail} boxes={batch_boxes}")
 
 
@@ -1150,6 +1251,10 @@ def _run_review(pid: str, batch_size: int = 4, pass_th: float = 0.7, reject_th: 
                     continue
                 img_path = root / im["file_name"]
                 if not img_path.exists():
+                    # 文件丢失: 标记失败, 避免每轮审核都重复重试
+                    logger.warning(f"审核图片不存在, 标记失败: {img_path}")
+                    with get_conn() as c:
+                        c.execute("UPDATE images SET review_status=3 WHERE id=?", (im["id"],))
                     continue
 
                 try:
@@ -1166,21 +1271,25 @@ def _run_review(pid: str, batch_size: int = 4, pass_th: float = 0.7, reject_th: 
                         return
                     box_data = {"bbox": [a["x1"], a["y1"], a["x2"], a["y2"]]}
 
-                    # 几何过滤
-                    if geo_filter(box_data) == "reject":
-                        update_annotation_status(a["id"], STATUS_AUTO_REJECTED, 0.0)
+                    # 几何过滤 (judge_detail 记录命中规则, 035)
+                    gd = geo_filter_detail(box_data)
+                    if gd:
+                        update_annotation_status(a["id"], STATUS_AUTO_REJECTED, 0.0,
+                                                 judge_detail={"source": "geo", **gd})
                         stat_counts["geo"] += 1
                         continue
 
-                    # 置信度预过滤
+                    # 置信度预过滤 (当前 LA-3B 不输出置信度, confidence 为 NULL 时跳过)
                     conf = a.get("confidence")
                     if conf is not None:
                         if conf >= conf_pass:
-                            update_annotation_status(a["id"], STATUS_AUTO_PASSED, 0.9)
+                            update_annotation_status(a["id"], STATUS_AUTO_PASSED, 0.9,
+                                                     judge_detail={"source": "conf", "confidence": conf, "action": "pass"})
                             stat_counts["conf_pass"] += 1
                             continue
                         elif conf <= conf_reject:
-                            update_annotation_status(a["id"], STATUS_AUTO_REJECTED, 0.0)
+                            update_annotation_status(a["id"], STATUS_AUTO_REJECTED, 0.0,
+                                                     judge_detail={"source": "conf", "confidence": conf, "action": "reject"})
                             stat_counts["conf_rej"] += 1
                             continue
 
@@ -1265,7 +1374,10 @@ def _run_review(pid: str, batch_size: int = 4, pass_th: float = 0.7, reject_th: 
                         new_status = STATUS_PENDING_HUMAN; batch_pending += 1
                 else:
                     new_status = STATUS_PENDING_HUMAN; batch_pending += 1
-                update_annotation_status(a["id"], new_status, score)
+                # judge_detail 记录 Qwen 三问明细 (035): 通过/拒绝/待审全链路可审计
+                jd = {"source": "qwen"}
+                jd.update((reviewed[0].get("judge") or {}) if reviewed else {})
+                update_annotation_status(a["id"], new_status, score, judge_detail=jd)
                 # 保存困难样本（pending 的 crop，非阻塞）
                 if new_status == STATUS_PENDING_HUMAN:
                     species = im["file_name"].split("/")[0] if "/" in im["file_name"] else ""
@@ -1364,6 +1476,11 @@ def _run_pipeline_serial(pid, labels, target, batch_size, chunk_size,
             _run_annotation(pid, labels, target, batch_size, chunk_size, cancel_evt, la_prompt)
             remaining = _remaining_label_count(pid)
             logger.info(f"串行管道 第{cycle}轮标注完成 pid={pid[:8]} 剩余待标={remaining}")
+        except RuntimeError as e:
+            if "标注熔断" in str(e):
+                logger.error(f"{e}")
+                break  # 042: 熔断触发, 终止串行管道 (不再无意义循环)
+            logger.exception("标注阶段异常")
         except Exception:
             logger.exception("标注阶段异常")
         finally:
@@ -1401,7 +1518,7 @@ def _run_pipeline_concurrent(pid, labels, target, batch_size, chunk_size,
         update_project_status(pid, PROJ_LABELING)
         try:
             while not (cancel_evt and cancel_evt.is_set()):
-                _run_annotation(pid, labels, target, batch_size, chunk_size, cancel_evt)
+                _run_annotation(pid, labels, target, batch_size, chunk_size, cancel_evt, la_prompt)
                 remaining = _remaining_label_count(pid)
                 with _task_lock:
                     importing = pid in _importing
@@ -1487,6 +1604,7 @@ def _start_pipeline_thread(pid: str, mode: str = "auto"):
             with _task_lock:
                 _running_tasks.discard(pid)
                 _cancel_events.pop(pid, None)
+            _consec_fails.pop(pid, None)  # 042: 计数器生命周期随任务
 
     threading.Thread(target=task, daemon=True).start()
 
@@ -1509,6 +1627,23 @@ async def api_run_pipeline(pid: str, mode: str = Query("auto")):
 @app.on_event("startup")
 async def startup():
     init_db()
+    # 040-L2: 日志保留清理 — 分钟级日志文件增长极快 (实测 3000+ 文件/151MB),
+    # 启动时删除 7 天前的旧日志
+    try:
+        import time as _time
+        cutoff = _time.time() - 7 * 86400
+        removed = 0
+        for lf in LOG_DIR.glob("vlm_*.log"):
+            try:
+                if lf.stat().st_mtime < cutoff:
+                    lf.unlink()
+                    removed += 1
+            except OSError:
+                pass
+        if removed:
+            logger.info(f"日志清理: 删除 {removed} 个过期文件 (>7天)")
+    except Exception:
+        pass
     # Reset images stuck mid-processing from a previous crash — but don't auto-start pipeline
     with get_conn() as c:
         stuck_label = c.execute("UPDATE images SET label_status=0 WHERE label_status=1").rowcount

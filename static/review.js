@@ -18,6 +18,36 @@
   var STATUS_COLORS = {0:'#9e9e9e',1:'#2196f3',2:'#4caf50',3:'#f44336',4:'#ff9800',5:'#4caf50',6:'#f44336',7:'#9c27b0'};
   var STATUS_NAME_KEYS = {0:'status.pending_label',1:'status.auto_labeled',2:'status.auto_passed',3:'status.auto_rejected',4:'status.pending_human',5:'status.human_passed',6:'status.human_rejected',7:'status.human_modified'};
   function statusName(code) { return I18N.t(STATUS_NAME_KEYS[code] || 'status.pending_label'); }
+
+  // 判定原因 (035 judge_detail): geo/conf/qwen → 短标签。
+  // 人工判定态 (5/6/7) 不显示自动原因 (人工决定已覆盖; 原始明细仍留在库里可审计)
+  function judgeReason(a) {
+    if (!a || a.status >= 5) return '';
+    var jd = a.judge_detail;
+    if (!jd) return '';
+    if (typeof jd === 'string') { try { jd = JSON.parse(jd); } catch (e) { return ''; } }
+    if (!jd || !jd.source) return '';
+    if (jd.source === 'geo') {
+      var rule = jd.rule === 'aspect' ? I18N.t('review.reason_aspect')
+               : jd.rule === 'edge' ? I18N.t('review.reason_edge')
+               : jd.rule === 'degenerate' ? I18N.t('review.reason_degenerate')
+               : '';
+      return I18N.t('review.reason_geo') + (rule ? '·' + rule : '') + (jd.value != null ? '(' + jd.value + ')' : '');
+    }
+    if (jd.source === 'conf') return I18N.t('review.reason_conf');
+    if (jd.source === 'qwen') {
+      return I18N.t('review.reason_qwen') + (jd.q1 ? '·q1=' + jd.q1 : '');
+    }
+    return '';
+  }
+
+  // 侧边栏框条目的 meta 文本 (统一渲染: 图标 + 状态 + 原因)
+  function metaText(a) {
+    var s = (a.source === 1 ? '✋ ' : '🤖 ') + statusName(a.status);
+    var rz = judgeReason(a);
+    if (rz) s += ' · ' + rz;
+    return s;
+  }
   var selectedId = null;
   var dirtyBoxes = {};        // {aid: [x1,y1,x2,y2]} — 拖拽修改暂存
   var pendingActions = {};    // {aid: {action:'pass'|'reject'|'delete'|'modify'}}
@@ -25,26 +55,38 @@
 
   var PID      = R.pid;
   var IMAGE_ID = R.imageId;
+  // 040-M2: 存储写入容错 — 配额满(超大队列)时静默降级为内存态, 不中断脚本
+  function safeStore(store, k, v) {
+    try { store.setItem(k, v); } catch (e) { /* quota/full — 降级内存态 */ }
+  }
   var CANVAS   = document.getElementById('overlayCanvas');
   var CTX      = CANVAS ? CANVAS.getContext('2d') : null;
 
   // ═══ 导航列表（客户端缓存队列快照，永不覆盖） ═══
+  // 036: 缓存键按浏览上下文隔离 (qnav2_{pid}_{context}) — 不同状态筛选/文件夹
+  // 各自一份快照, 互不污染; 同一上下文内仍永不覆盖 (保留"队列缩短"问题的原修复)。
+  // 旧版单一键 qnav_{pid} 废弃 (跨上下文污染即错乱根源), 自然失效无需迁移。
+  var NAV_KEY = 'qnav2_' + PID + '_' + (R.navContext || 'all');
   var NAV_LIST = [];
   (function() {
-    var cached = sessionStorage.getItem('qnav_' + PID);
+    var cached = sessionStorage.getItem(NAV_KEY);
     if (cached) {
       try { NAV_LIST = JSON.parse(cached); } catch(e) {}
-    } else {
-      if (R.queueNavJson && R.queueNavJson.length > 0) {
-        NAV_LIST = R.queueNavJson;
-        sessionStorage.setItem('qnav_' + PID, JSON.stringify(NAV_LIST));
-      }
+    }
+    if (NAV_LIST.length === 0 && R.queueNavJson && R.queueNavJson.length > 0) {
+      NAV_LIST = R.queueNavJson;
+      safeStore(sessionStorage, NAV_KEY, JSON.stringify(NAV_LIST));
     }
   })();
 
   // ═══ DOM 绑定（必须在 restore 之前，确保 _el 可用） ═══
   for (var i = 0; i < annotations.length; i++) {
     annotations[i]._el = document.querySelector('.box-item[data-id="' + annotations[i].id + '"]');
+    // 初始渲染补上判定原因 (035)
+    if (annotations[i]._el) {
+      var _meta = annotations[i]._el.querySelector('.box-meta');
+      if (_meta) _meta.textContent = metaText(annotations[i]);
+    }
   }
 
   // 恢复上次暂存（DOM 已绑定，可正确恢复 UI 状态）
@@ -75,7 +117,8 @@
     var url = serverNavUrl(R.prevId);
     if (NAV_LIST.length > 0) {
       var idx = NAV_LIST.indexOf(IMAGE_ID);
-      if (idx > 0) url = '/project/' + PID + '/review/' + NAV_LIST[idx - 1] + '?queue=1';
+      // 036: 跟随当前上下文 (navQuery), 不再硬编码 queue=1
+      if (idx > 0) url = serverNavUrl(NAV_LIST[idx - 1]);
     }
     if (url && hasUnsaved()) {
       if (!confirm(I18N.t('review.confirm_leave'))) return;
@@ -87,7 +130,8 @@
     var url = serverNavUrl(R.nextId);
     if (NAV_LIST.length > 0) {
       var idx = NAV_LIST.indexOf(IMAGE_ID);
-      if (idx >= 0 && idx < NAV_LIST.length - 1) url = '/project/' + PID + '/review/' + NAV_LIST[idx + 1] + '?queue=1';
+      // 036: 跟随当前上下文 (navQuery), 不再硬编码 queue=1
+      if (idx >= 0 && idx < NAV_LIST.length - 1) url = serverNavUrl(NAV_LIST[idx + 1]);
     }
     if (url && hasUnsaved()) {
       if (!confirm(I18N.t('review.confirm_leave'))) return;
@@ -139,10 +183,12 @@
       if (isHuman) CTX.setLineDash([6, 3]); else CTX.setLineDash([]);
       CTX.strokeRect(x, y, w, h);
 
-      // 状态标签
+      // 状态标签 (+ 判定原因, 035)
       CTX.fillStyle = color;
       CTX.font = (10 * dpr) + 'px sans-serif';
+      var rz = judgeReason(a);
       var label = statusName(a.status) || '';
+      if (rz) label += ' · ' + rz;
       var lx = x + 3, ly = y - 4 > 12 ? y - 4 : y + 13;
       CTX.fillText(label, lx, ly);
 
@@ -197,7 +243,7 @@
           }
           var meta = el.querySelector('.box-meta');
           if (meta) {
-            meta.textContent = (newSource === 1 ? '✋ ' : '🤖 ') + statusName(newStatus);
+            meta.textContent = metaText({ source: newSource !== undefined ? newSource : annotations[i].source, status: newStatus });
           }
         }
         break;
@@ -257,8 +303,8 @@
   // ═══ 暂存持久化 ═══
 
   function savePendingToStorage() {
-    sessionStorage.setItem('qact_' + PID, JSON.stringify(pendingActions));
-    sessionStorage.setItem('qbox_' + PID, JSON.stringify(dirtyBoxes));
+    safeStore(sessionStorage, 'qact_' + PID, JSON.stringify(pendingActions));
+    safeStore(sessionStorage, 'qbox_' + PID, JSON.stringify(dirtyBoxes));
   }
 
   function loadPendingFromStorage() {
@@ -581,7 +627,7 @@
 
   (function() {
     var key = 'vlm_review_last_' + PID;
-    localStorage.setItem(key, IMAGE_ID);
+    safeStore(localStorage, key, IMAGE_ID);
     var last = localStorage.getItem(key + '_pos');
     if (last && last !== IMAGE_ID) {
       var banner = document.getElementById('resumeBanner');
@@ -591,7 +637,7 @@
           '<button class="btn btn-sm btn-primary" onclick="window.location.href=\'/project/' + PID + '/review/' + last + '?queue=1\'">' + I18N.t('review.resume_continue') + '</button></div>';
       }
     }
-    localStorage.setItem(key + '_pos', IMAGE_ID);
+    safeStore(localStorage, key + '_pos', IMAGE_ID);
   })();
 
   // ═══ 语言切换时重绘所有动态文本 ═══
@@ -602,7 +648,7 @@
       var a = annotations[i];
       if (a._el) {
         var meta = a._el.querySelector('.box-meta');
-        if (meta) meta.textContent = (a.source === 1 ? '✋ ' : '🤖 ') + statusName(a.status);
+        if (meta) meta.textContent = metaText(a);
       }
     }
     drawBoxes();

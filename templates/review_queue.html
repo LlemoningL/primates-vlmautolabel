@@ -19,6 +19,10 @@
      class="btn btn-sm {{ 'btn-primary' if status_filter == 'reviewed' else '' }}">✅ <span data-i18n="status.completed">已审核</span></a>
   <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status=all"
      class="btn btn-sm {{ 'btn-primary' if status_filter == 'all' else '' }}">📋 <span>全部</span></a>
+  <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status=auto_rejected"
+     class="btn btn-sm {{ 'btn-primary' if status_filter == 'auto_rejected' else '' }}">❌ <span data-i18n="queue.auto_rejected">自动拒绝</span> ({{ counts.auto_rejected }})</a>
+  <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status=auto_passed"
+     class="btn btn-sm {{ 'btn-primary' if status_filter == 'auto_passed' else '' }}">🆗 <span data-i18n="queue.auto_passed">自动通过</span> ({{ counts.auto_passed }})</a>
 </div>
 
 <!-- Sort -->
@@ -39,7 +43,7 @@
      class="btn btn-sm {{ 'btn-primary' if filter_folder == '' else '' }}" data-i18n="queue.all">全部</a>
   {% for f in folders %}
   {% if f.pending > 0 or status_filter != 'pending' %}
-  <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status={{ status_filter }}&folder={{ f.name }}"
+  <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status={{ status_filter }}&folder={{ f.name | urlencode }}"
      class="btn btn-sm folder-btn {{ 'btn-primary' if filter_folder == f.name else '' }}"
      data-name="{{ f.name|lower }}">
     {{ f.name }} <span style="font-size:10px;">({{ f.pending }})</span>
@@ -57,7 +61,7 @@
 {% else %}
 <div class="queue-grid">
   {% for im in items %}
-  <a href="/project/{{ project.id }}/review/{{ im.id }}?queue=1" style="text-decoration:none;color:inherit;">
+  <a href="/project/{{ project.id }}/review/{{ im.id }}?queue={% if status_filter == 'pending' %}1{% else %}{{ status_filter }}{% endif %}{% if filter_folder %}&folder={{ filter_folder | urlencode }}{% endif %}" style="text-decoration:none;color:inherit;">
     <div class="card card-hover queue-card">
       <div class="qc-cover">
         <img src="/api/images/{{ im.id }}/file?max_size=400" loading="lazy"
@@ -70,6 +74,10 @@
         {% if status_filter == 'reviewed' %}
         {% if im.get('passed_count', 0) > 0 %}<span class="badge badge-success">{{ im.passed_count }} <span data-i18n="status.auto_passed">通过</span></span>{% endif %}
         {% if im.get('rejected_count', 0) > 0 %}<span class="badge badge-danger">{{ im.rejected_count }} <span data-i18n="status.auto_rejected">拒绝</span></span>{% endif %}
+        {% elif status_filter == 'auto_rejected' %}
+        {% if im.get('rejected_count', 0) > 0 %}<span class="badge badge-danger">{{ im.rejected_count }} <span data-i18n="status.auto_rejected">拒绝</span></span>{% endif %}
+        {% elif status_filter == 'auto_passed' %}
+        {% if im.get('passed_count', 0) > 0 %}<span class="badge badge-success">{{ im.passed_count }} <span data-i18n="status.auto_passed">通过</span></span>{% endif %}
         {% elif status_filter == 'all' %}
         {% if im.get('pending_count', 0) > 0 %}<span class="badge badge-warning">{{ im.pending_count }} <span data-i18n="status.pending_human">待审</span></span>{% endif %}
         {% if im.get('passed_count', 0) > 0 %}<span class="badge badge-success">{{ im.passed_count }} <span data-i18n="status.auto_passed">通过</span></span>{% endif %}
@@ -104,5 +112,6 @@ function changeSort(sort) {
   if (folder) url += '&folder=' + encodeURIComponent(folder);
   window.location.href = url;
 }
+// 036 注: changeSort 原本已正确 encodeURIComponent, 保留; 文件夹按钮 href 已改 urlencode
 </script>
 {% endblock %}

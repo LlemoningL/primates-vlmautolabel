@@ -21,7 +21,7 @@
 | 标注框拖拽修改 | ✅ 完成 | Canvas rAF节流(已修复增量) |
 | 批量修改暂存 | ✅ 完成 | dirtyBoxes 多框一起保存 |
 | 手动添加标注框 | ✅ 完成 | Canvas画矩形+选类别 |
-| 审核队列 | ✅ 完成 | 按最低分排序, 文件夹筛选, 待审/已审/全部状态过滤 |
+| 审核队列 | ✅ 完成 | 按最低分排序, 文件夹筛选, 待审/已审/全部/**自动拒绝/自动通过**状态过滤 |
 | 文件夹卡片网格 | ✅ 完成 | 分页50张/页,搜索,排序,跳转,审核进度条 |
 | 智能主按钮+下拉 | ✅ 完成 | 根据project.status自适应 |
 | COCO 导出 | ✅ 完成 | 归一化→像素坐标，只导出通过标注 |
@@ -89,7 +89,11 @@
 级联删除项目及所有关联数据。
 
 #### `POST /api/projects/{pid}/prompt`
-更新项目参数。参数同下。
+更新项目参数（target/batch_size/review_batch_size/chunk_size/crop_size/conf_pass/conf_reject/la_prompt/review_prompt）。
+
+`la_prompt` = 标注指令模板（033 起）: 与检测目标分开保存，引擎按 `模板 + " " + 目标 + "."`
+拼装最终提示词。UI 提供三预设: 默认指令 `Detect the` / LA-3B 官方模板 / 自定义（可编辑）。
+空串 = 使用默认指令。`review_prompt` = Qwen 审核提示词（空串 = 内置三问模板）。
 
 ### 任务控制
 
@@ -132,8 +136,13 @@
 
 ### 审核队列
 
-#### `GET /project/{pid}/review-queue?folder=&sort=score|pending|filename`
-审核队列页面。仅显示含 status=4 (pending_human) 标注的图片。
+#### `GET /project/{pid}/review-queue?folder=&sort=score|pending|filename&status=pending|reviewed|all|auto_rejected|auto_passed`
+审核队列页面。status 筛选（035/036）:
+- `pending`(默认): 含 status=4 (pending_human) 标注的图片
+- `reviewed`: 含人工判定 (5/6/7) 的图片
+- `all`: 含人工相关状态 (4-7) 的图片
+- `auto_rejected` / `auto_passed`: 含自动拒绝(3)/自动通过(2)框的图片 — 可浏览模型判定结果并人工改判（救回误拒）
+自动筛选下 `sort=pending` 按该状态框数降序（平手按文件名列序，跨刷新稳定）。
 
 #### `GET /api/folder-images/{pid}?folder=&offset=&limit=`
 文件夹图片分页加载。SQL 层过滤+索引优化。

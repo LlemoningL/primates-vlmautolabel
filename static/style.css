@@ -445,6 +445,12 @@ header nav a:hover { color: var(--text-primary); }
 .params-edit { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-md); margin-bottom: var(--space-md); }
 .params-edit .param-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--space-md); }
 
+/* 提示词页: 标注/审核模型两栏布局 — 按容器宽度自适应, 不足 620px 自动堆叠 */
+.params-edit .prompt-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--space-md); align-items: stretch; }
+/* 审核栏: 文本框纵向撑满, 与左栏(标注栏)底部对齐 */
+.params-edit .prompt-cols .review-prompt-col { display: flex; flex-direction: column; }
+.params-edit .prompt-cols .review-prompt-col textarea { flex: 1; min-height: 220px; }
+
 /* Pagination */
 .pagination { display: flex; align-items: center; justify-content: center; gap: var(--space-sm); margin-top: var(--space-md); }
 .pagination .page-info { font-size: 12px; color: var(--text-secondary); }

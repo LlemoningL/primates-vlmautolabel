@@ -16,7 +16,8 @@ from Hugging Face and point `LA_MODEL_PATH` / `QWEN_MODEL_PATH` at them:
 ## How the models are used
 
 - **Detection (LA-3B):** open-vocabulary object detection. The app injects a
-  prompt such as *"Detect the head."* and parses the model's `<box>`/`<ref>`
+  prompt such as *"Detect the head."* (instruction template configurable:
+  default / LA-3B official / custom) and parses the model's `<box>`/`<ref>`
   output into candidate bounding boxes.
 - **Review (Qwen3-VL-4B):** each candidate box is cropped (448 px, +20 %
   expansion, red target border) and judged by a 4-class semantic prompt

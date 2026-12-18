@@ -1,3 +1,5 @@
+# VlmAutoLabel — VLM-based auto labeling + semantic review
+# License: CC BY-NC 4.0 (see LICENSE). Academic / non-commercial research use only.
 """Model inference wrappers — LA-3B (detection) + Qwen3-VL-4B (review).
 
 Model configuration:
@@ -21,10 +23,18 @@ import logging
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger("vlm")
+
+# Global inference lock: la_detect injects _PROMPT via monkey-patching (process-
+# level engine state), and Qwen generate is not thread-safe either. When
+# pipelines for multiple projects run concurrently this lock serializes GPU
+# inference, preventing prompt cross-contamination / interleaved generation.
+# Within a single project's pipeline, internal concurrency is unaffected.
+_inference_lock = threading.RLock()
 
 # Reduce CUDA memory fragmentation (set before any torch import)
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -59,35 +69,49 @@ def set_la_model_path(path: str):
 def get_la_model_path() -> str:
     return _la_model_path
 
-# Prompt prefix — the detection target is appended after this by LA-3B's engine.
-PROMPT_PREFIX = (
-    "Detect the "  # 用户 target 决定检测目标, 例如 target="primate head" → "Detect the primate head."
-)
+# Annotation instruction templates — the detection target is appended by
+# LA-3B's engine as ``_PROMPT + query + "."``.
+# No trailing spaces: la_detect() adds exactly one space when injecting.
+# Default instruction (consistent with historical annotation data):
+#   target="head" → "Detect the head."
+PROMPT_PREFIX = "Detect the"
+# LA-3B official instruction template (the engine's built-in _PROMPT default,
+# selectable in the web UI):
+#   → "Locate all the instances that matches the following description: head."
+LA_OFFICIAL_PROMPT = "Locate all the instances that matches the following description:"
 
 
 def la_load():
-    """Load LA-3B using its built-in batch_utils (lazy, idempotent)."""
+    """Load LA-3B using its built-in batch_utils (lazy, idempotent).
+
+    Holds _inference_lock for the whole body — check+load is atomic, which
+    eliminates the double-load race when two projects start pipelines
+    concurrently (RLock is reentrant: safe to call from la_detect while the
+    lock is already held on the same thread).
+    """
     global _la_loaded
-    if _la_loaded:
-        return
+    with _inference_lock:
+        if _la_loaded:
+            return
 
-    if not _la_model_path or not Path(_la_model_path).is_dir():
-        raise RuntimeError(
-            "LA-3B model path is not configured. Download "
-            "nvidia/LocateAnything-3B from "
-            "https://huggingface.co/nvidia/LocateAnything-3B, then set the "
-            "LA_MODEL_PATH environment variable or choose the model "
-            "directory in the web UI (Project -> Model settings)."
-        )
+        if not _la_model_path or not Path(_la_model_path).is_dir():
+            raise RuntimeError(
+                "LA-3B model path is not configured. Download "
+                "nvidia/LocateAnything-3B from "
+                "https://huggingface.co/nvidia/LocateAnything-3B, then set the "
+                "LA_MODEL_PATH environment variable or choose the model "
+                "directory in the web UI (Project -> Model settings)."
+            )
 
-    os.environ["LA_FLASH_MODEL"] = _la_model_path
-    os.environ["LA_FLASH_ATTN"] = "sdpa"
-    # flash-attn 装在环境里, MoonViT 在 vision encode 时自动使用
-    sys.path.insert(0, _la_model_path)
+        os.environ["LA_FLASH_MODEL"] = _la_model_path
+        os.environ["LA_FLASH_ATTN"] = "sdpa"
+        # flash-attn ships with the environment; MoonViT uses it during vision encode
+        if _la_model_path not in sys.path:  # guard against duplicates on model switch
+            sys.path.insert(0, _la_model_path)
 
-    from batch_utils import load
-    load()
-    _la_loaded = True
+        from batch_utils import load
+        load()
+        _la_loaded = True
 
 
 def la_detect(images: list[Image.Image], target: str,
@@ -106,43 +130,47 @@ def la_detect(images: list[Image.Image], target: str,
     Returns:
         List of lists of ``{class_name, bbox, confidence}`` dicts.
     """
-    la_load()
-
     # LA-3B engine constructs: _PROMPT + query + "."
     # Fix: prefix goes in _PROMPT, target goes in query (pairs) — not both.
     prefix = prompt_prefix.strip() if prompt_prefix else PROMPT_PREFIX
 
-    import batch_utils.hybrid_runtime as rt
-    _saved = rt._PROMPT
-    rt._PROMPT = prefix + " "
+    # The batch_utils import must happen AFTER la_load() — la_load puts the
+    # model directory on sys.path; importing first fails with ModuleNotFoundError
+    # on the very first call. Load + generate are atomic under the lock (RLock
+    # reentrant) so an unload from another project can never slip in between.
+    with _inference_lock:  # _PROMPT is engine-global state; serialized across projects
+        la_load()
+        import batch_utils.hybrid_runtime as rt
+        _saved = rt._PROMPT
+        rt._PROMPT = prefix + " "
 
-    try:
-        from batch_utils import generate_batch_hybrid
-        texts = generate_batch_hybrid(
-            [(im, target) for im in images],
-            temperature=0.0,
-            max_new_tokens=4096,
-            scheduler="eager",
-        )
-    except RuntimeError as e:
-        if any(x in str(e) for x in ("CUDA", "cuda", "launch timed out")):
-            logger.warning(f"LA-3B CUDA 超时，清理后重试: {e}")
-            torch.cuda.empty_cache()
-            torch.cuda.synchronize()
-            try:
-                texts = generate_batch_hybrid(
-                    [(im, target) for im in images],
-                    temperature=0.0,
-                    max_new_tokens=4096,
-                    scheduler="eager",
-                )
-            except RuntimeError as e2:
-                logger.error(f"LA-3B 重试仍失败: {e2}")
+        try:
+            from batch_utils import generate_batch_hybrid
+            texts = generate_batch_hybrid(
+                [(im, target) for im in images],
+                temperature=0.0,
+                max_new_tokens=4096,
+                scheduler="eager",
+            )
+        except RuntimeError as e:
+            if any(x in str(e) for x in ("CUDA", "cuda", "launch timed out")):
+                logger.warning(f"LA-3B CUDA 超时，清理后重试: {e}")
+                torch.cuda.empty_cache()
+                torch.cuda.synchronize()
+                try:
+                    texts = generate_batch_hybrid(
+                        [(im, target) for im in images],
+                        temperature=0.0,
+                        max_new_tokens=4096,
+                        scheduler="eager",
+                    )
+                except RuntimeError as e2:
+                    logger.error(f"LA-3B 重试仍失败: {e2}")
+                    raise
+            else:
                 raise
-        else:
-            raise
-    finally:
-        rt._PROMPT = _saved
+        finally:
+            rt._PROMPT = _saved
 
     return [_parse_boxes(t) for t in texts]
 
@@ -187,22 +215,27 @@ def _parse_boxes(text: str) -> list[dict]:
 
 
 def unload_la():
-    """Free LA-3B from GPU memory aggressively."""
+    """Free LA-3B from GPU memory aggressively.
+
+    Holds _inference_lock — waits for any in-flight generation batch to finish
+    before deleting the model objects (no use-after-free across projects).
+    """
     global _la_loaded
-    if not _la_loaded:
-        return
-    _la_loaded = False
-    import gc
-    import batch_utils.hybrid_runtime as rt
-    if rt._model is not None:
-        del rt._model
-        del rt._tok
-        del rt._proc
-    rt._model = rt._tok = rt._proc = None
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-        torch.cuda.ipc_collect()
+    with _inference_lock:
+        if not _la_loaded:
+            return
+        _la_loaded = False
+        import gc
+        import batch_utils.hybrid_runtime as rt
+        if rt._model is not None:
+            del rt._model
+            del rt._tok
+            del rt._proc
+        rt._model = rt._tok = rt._proc = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
 
 
 # ── Qwen3-VL-4B review — overlay-based judging ──────────────────────────
@@ -304,11 +337,20 @@ def _draw_overlay(image: Image.Image, boxes: list[dict]) -> Image.Image:
 
 
 def qwen_load():
-    """Load Qwen3-VL-4B (lazy, idempotent)."""
-    global _qwen_model, _qwen_processor
-    if _qwen_model is not None:
-        return
+    """Load Qwen3-VL-4B (lazy, idempotent).
 
+    Holds _inference_lock — check+load is atomic (no double-load race).
+    """
+    global _qwen_model, _qwen_processor
+    with _inference_lock:
+        if _qwen_model is not None:
+            return
+        _qwen_load_inner()
+
+
+def _qwen_load_inner():
+    """Inner loader — must be called with _inference_lock held."""
+    global _qwen_model, _qwen_processor
     if not _qwen_model_path or not Path(_qwen_model_path).is_dir():
         raise RuntimeError(
             "Qwen3-VL model path is not configured. Download "
@@ -442,7 +484,9 @@ def qwen_review_batch(items: list[tuple[Image.Image, list[dict]]],
     ).to("cuda")
 
     def _run_generation():
-        with torch.inference_mode():
+        with torch.inference_mode(), _inference_lock:  # shared model instance
+            if _qwen_model is None:  # in-lock fallback load: "load+generate"
+                qwen_load()          # atomic — no unload can slip in between
             ids = _qwen_model.generate(
                 **inputs, max_new_tokens=128, temperature=0.1, top_p=0.9,
             )
@@ -549,16 +593,20 @@ def _parse_judge_scores(text: str, expected: int) -> list[dict]:
 
 
 def unload_qwen():
-    """Free Qwen3-VL from GPU memory aggressively."""
+    """Free Qwen3-VL from GPU memory aggressively.
+
+    Holds _inference_lock — waits for any in-flight generation batch to finish.
+    """
     global _qwen_model, _qwen_processor
     import gc
-    if _qwen_model is not None:
-        del _qwen_model
-        del _qwen_processor
-    _qwen_model = _qwen_processor = None
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    with _inference_lock:
+        if _qwen_model is not None:
+            del _qwen_model
+            del _qwen_processor
+        _qwen_model = _qwen_processor = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         torch.cuda.ipc_collect()
 
 
@@ -566,10 +614,20 @@ _HERE = Path(__file__).resolve().parent
 HARD_SAMPLE_DIR = _HERE / "data" / "hard_samples"
 
 
+# Hard-sample mining is currently FROZEN (disabled by default). Flip to True
+# to re-enable automatic saving of review-queue crops under data/hard_samples/.
+HARD_SAMPLES_ENABLED = False
+
+
 def save_hard_sample(crop_img: Image.Image, classification: str,
                      image_id: str, ann_id: str, species: str,
                      base_dir: str = None):
-    """Save a hard sample crop for future training (non-blocking)."""
+    """Save a hard sample crop for future training (non-blocking).
+
+    No-op while HARD_SAMPLES_ENABLED is False.
+    """
+    if not HARD_SAMPLES_ENABLED:
+        return
     if classification not in ("partial", "unsure"):
         return
     if base_dir is None:

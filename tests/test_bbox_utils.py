@@ -89,3 +89,29 @@ def test_best_per_class_dedupes():
     ]
     out = best_per_class(boxes)
     assert [b["class_name"] for b in out] == ["head", "body"]
+
+
+# ── geo_filter_detail (035: reject-reason detail) ─────────────────────────
+
+def test_geo_filter_detail_pass_returns_none():
+    from bbox_utils import geo_filter_detail
+    assert geo_filter_detail({"bbox": [0.3, 0.3, 0.6, 0.6]}) is None
+
+
+def test_geo_filter_detail_aspect_with_value():
+    from bbox_utils import geo_filter_detail
+    d = geo_filter_detail({"bbox": [0.1, 0.1, 0.9, 0.15]})
+    assert d == {"rule": "aspect", "value": 16.0}
+
+
+def test_geo_filter_detail_edge_and_degenerate():
+    from bbox_utils import geo_filter_detail
+    assert geo_filter_detail({"bbox": [0.0, 0.3, 0.3, 0.6]}) == {"rule": "edge"}
+    assert geo_filter_detail({"bbox": [0.3, 0.3, 0.3, 0.6]}) == {"rule": "degenerate"}
+
+
+def test_geo_filter_wrapper_consistent_with_detail():
+    from bbox_utils import geo_filter, geo_filter_detail
+    for box in ([0.3, 0.3, 0.6, 0.6], [0.1, 0.1, 0.9, 0.15], [0.0, 0.3, 0.3, 0.6]):
+        expect_reject = geo_filter_detail({"bbox": box}) is not None
+        assert (geo_filter({"bbox": box}) == "reject") == expect_reject

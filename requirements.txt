@@ -1,4 +1,5 @@
 torch>=2.6
+numpy>=1.24   # torch/opencv/transformers 互操作需要 (显式声明, 不依赖传递)
 torchvision
 transformers>=4.57,<5   # Qwen3-VL support
 fastapi

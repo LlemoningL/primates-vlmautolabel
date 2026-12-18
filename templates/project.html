@@ -65,10 +65,6 @@
   <div class="vlm-tab-content active" data-tab="basic">
     <div class="param-grid">
       <div class="form-group" style="margin:0;">
-        <label data-i18n="project.detection_target">检测目标</label>
-        <input id="paramTarget" value="{{ target }}" oninput="syncTargetToPrompt()">
-      </div>
-      <div class="form-group" style="margin:0;">
         <label data-i18n="project.label_batch_size">标注批大小 (≤16)</label>
         <input id="paramBatch" type="number" value="{{ bs }}" min="1" max="16">
       </div>
@@ -99,6 +95,13 @@
         <input id="paramConfReject" type="number" step="0.01" value="{{ '%.2f'|format(ov.get('conf_reject', 0.5)) }}" min="0.1" max="0.6">
         <div class="text-faint" style="font-size:10px;margin-top:2px;" data-i18n="project.conf_reject_hint">足够确信是垃圾 → 直接拒绝</div>
       </div>
+      {% if conf_coverage == 0 %}
+      <div class="form-group" style="margin:0;grid-column:1/-1;">
+        <div class="text-sm text-faint" style="padding:4px 8px;background:var(--bg-tertiary);border:1px dashed var(--border);border-radius:var(--radius-sm);" data-i18n="project.conf_inactive_hint">
+          ℹ 当前标注模型(LA-3B)不输出置信度，上方"标注置信通过/拒绝"阈值暂不生效；所有框将经过几何过滤 + 审核模型(Qwen)语义判定
+        </div>
+      </div>
+      {% endif %}
       <div class="form-group" style="margin:0;grid-column:1/-1;">
         <div class="text-sm text-muted" style="padding:4px 0;border-top:1px solid var(--border);margin-top:4px;" data-i18n="project.review_flow">
           ⚙ 审核流程: 标注模型 → 置信预过滤 → 裁剪审核(审核模型) → valid→通过 / unsure→待审 / reject→拒绝
@@ -107,16 +110,34 @@
     </div>
   </div>
 
-  <!-- 提示词 -->
+  <!-- 提示词: 两个模型各一栏 -->
   <div class="vlm-tab-content" data-tab="prompts">
-    <div class="param-grid">
-      <div class="form-group" style="margin:0;grid-column:1/-1;">
-        <label><span data-i18n="project.label_prompt">标注提示词</span> <span class="text-sm text-faint" data-i18n="project.label_prompt_hint">（修改覆盖默认值）</span></label>
-        <textarea id="paramLaPrompt" rows="2" style="width:100%;resize:vertical;font-family:var(--font-mono);font-size:12px;">{{ ov.get('la_prompt') or default_la_prompt }}</textarea>
+    <div class="prompt-cols">
+      <div class="form-group" style="margin:0;">
+        <label style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span style="font-weight:600;" data-i18n="project.label_prompt">标注提示词</span>
+          <span class="tag" id="laModelBadge">标注模型</span>
+        </label>
+        <div class="text-sm text-faint" style="margin-bottom:6px;" data-i18n="project.fixed_instruction_hint">指令模板与检测目标分开输入，最终提示词 = 指令模板 + 检测目标</div>
+        <label data-i18n="project.la_instruction_label">指令模板（可选可改）</label>
+        <select id="laPromptPreset" onchange="onLaPresetChange()">
+          <option value="__default__" data-i18n="project.la_preset_default">默认指令</option>
+          <option value="__official__" data-i18n="project.la_preset_official">LA-3B 官方模板</option>
+          <option value="__custom__" data-i18n="project.la_preset_custom">自定义…</option>
+        </select>
+        <textarea id="paramLaPrompt" rows="3" style="width:100%;resize:vertical;font-family:var(--font-mono);font-size:12px;margin-top:6px;" oninput="onLaPromptInput()" placeholder="指令模板文本"></textarea>
+        <div style="margin-top:8px;">
+          <label data-i18n="project.detection_target">检测目标（英文，可多词）</label>
+          <input id="paramTarget" value="{{ target }}" oninput="updateLaPromptPreview()">
+        </div>
+        <div id="laPromptPreview" title="模型实际收到的完整提示词" style="margin-top:8px;padding:8px;background:var(--bg-tertiary);border:1px solid var(--border);border-radius:var(--radius-sm);font-family:var(--font-mono);font-size:12px;line-height:1.7;word-break:break-all;"></div>
       </div>
-      <div class="form-group" style="margin:0;grid-column:1/-1;">
-        <label><span data-i18n="project.review_prompt">审核提示词</span> <span class="text-sm text-faint" data-i18n="project.review_prompt_hint">（修改覆盖默认值）</span></label>
-        <textarea id="paramReviewPrompt" rows="8" style="width:100%;resize:vertical;font-family:var(--font-mono);font-size:12px;">{{ ov.get('review_prompt') or default_review_prompt }}</textarea>
+      <div class="form-group review-prompt-col" style="margin:0;">
+        <label style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span style="font-weight:600;" data-i18n="project.review_prompt">审核提示词</span>
+          <span class="tag" id="qwenModelBadge">审核模型</span>
+        </label>
+        <textarea id="paramReviewPrompt" rows="10" style="width:100%;resize:vertical;font-family:var(--font-mono);font-size:12px;">{{ ov.get('review_prompt') or default_review_prompt }}</textarea>
       </div>
     </div>
   </div>
@@ -225,7 +246,9 @@ window.__PROJECT__ = {
   passedImages: {{ passed_images }},
   rejectedImages: {{ rejected_images }},
   importing: {{ 'true' if importing else 'false' }},
-  defaultLaPrompt: {{ (ov.get('la_prompt') or default_la_prompt) | tojson }},
+  laPromptTemplate: {{ la_prompt_template | tojson }},
+  laOfficialPrompt: {{ la_official_prompt | tojson }},
+  laPromptSaved: {{ la_prompt_saved | tojson }},
   defaultReviewPrompt: {{ (ov.get('review_prompt') or default_review_prompt) | tojson }},
   folders: [
     {% for f in folders -%}
@@ -236,5 +259,5 @@ window.__PROJECT__ = {
   ]
 };
 </script>
-<script src="/static/project.js"></script>
+<script src="/static/project.js?v=5"></script>
 {% endblock %}

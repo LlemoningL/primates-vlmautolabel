@@ -4,6 +4,7 @@
 
 import json
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +37,23 @@ def get_conn():
     c.execute("PRAGMA journal_mode=WAL")
     c.execute("PRAGMA foreign_keys=ON")
     return c
+
+
+def retry_on_locked(fn, retries: int = 3, base_delay: float = 0.5):
+    """WAL 单写者: 写锁超时 (database is locked / busy) 时指数退避重试整个事务。
+
+    040-M3: 导入大项目(长事务)与管道批写入/批量保存并发时避免直接报错。
+    fn 应为幂等的整个事务体 (BEGIN...COMMIT 块), 回滚后重试安全。
+    """
+    for i in range(retries + 1):
+        try:
+            return fn()
+        except sqlite3.OperationalError as e:
+            msg = str(e).lower()
+            if ("locked" in msg or "busy" in msg) and i < retries:
+                time.sleep(base_delay * (2 ** i))
+                continue
+            raise
 
 
 def init_db():
@@ -78,9 +96,21 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_annotations_image ON annotations(image_id);
             CREATE INDEX IF NOT EXISTS idx_annotations_review ON annotations(image_id, status, judge_score);
         """)
-    # ── Migrate: add label_status / review_status columns (breakpoint resume) ──
-    _migrate_add_column(c, "images", "label_status", "INTEGER DEFAULT 0")
-    _migrate_add_column(c, "images", "review_status", "INTEGER DEFAULT 0")
+        # ── Migrate: add label_status / review_status columns (breakpoint resume) ──
+        _migrate_add_column(c, "images", "label_status", "INTEGER DEFAULT 0")
+        _migrate_add_column(c, "images", "review_status", "INTEGER DEFAULT 0")
+        # ── Migrate: annotations.judge_detail — 审核判定明细 JSON (035) ──
+        _migrate_add_column(c, "annotations", "judge_detail", "TEXT")
+
+
+def like_folder_pattern(folder: str) -> str:
+    """构造文件夹前缀 LIKE 模式, 转义 SQL LIKE 通配符 (% _ 与转义符本身)。
+
+    文件夹名含 % 或 _ 时 (如 'ind_1'), 不转义会错误匹配其它文件夹
+    (_ 匹配任意单字符)。配合查询里的 ESCAPE '\\' 使用。
+    """
+    escaped = folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return escaped + "/%"
 
 
 def _migrate_add_column(conn, table: str, col: str, col_def: str):
@@ -146,15 +176,20 @@ def import_image(project_id: str, file_name: str, width: int = 0, height: int = 
 
 
 def bulk_import_images(project_id: str, files: list[tuple[str, int, int]]) -> int:
-    """Import multiple image records in a single transaction. Returns count inserted."""
-    with get_conn() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        cur = conn.executemany(
-            "INSERT OR IGNORE INTO images (id, project_id, file_name, width, height) VALUES (?,?,?,?,?)",
-            [(str(uuid.uuid4()), project_id, f[0], f[1], f[2]) for f in files],
-        )
-        conn.execute("COMMIT")
-        return cur.rowcount
+    """Import multiple image records in a single transaction. Returns count inserted.
+
+    040-M3: 整事务包 retry_on_locked (写锁竞争时退避重试, INSERT OR IGNORE 幂等)。
+    """
+    def _do():
+        with get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.executemany(
+                "INSERT OR IGNORE INTO images (id, project_id, file_name, width, height) VALUES (?,?,?,?,?)",
+                [(str(uuid.uuid4()), project_id, f[0], f[1], f[2]) for f in files],
+            )
+            conn.execute("COMMIT")
+            return cur.rowcount
+    return retry_on_locked(_do)
 
 
 def get_project_images(project_id: str) -> list[dict]:
@@ -221,19 +256,24 @@ def get_project_annotations(project_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def update_annotation_status(aid: str, status: int, judge_score: float = None):
+def update_annotation_status(aid: str, status: int, judge_score: float = None,
+                             judge_detail: dict = None):
+    """Update annotation status. judge_detail (dict) is stored as JSON text —
+    审核判定明细 (source=geo/conf/qwen + 细节), 供队列筛选/工作台展示拒绝原因。"""
     with get_conn() as c:
         # ponytail: auto-review never overwrites human decisions, but human can re-decide
         cur_stat = c.execute("SELECT status FROM annotations WHERE id=?", (aid,)).fetchone()
         if cur_stat and cur_stat[0] >= STATUS_HUMAN_PASSED and status < STATUS_HUMAN_PASSED:
             return  # auto-review (status 2/3/4) blocked by human decision (5/6/7)
+        sets, params = ["status=?"], [status]
         if judge_score is not None:
-            c.execute(
-                "UPDATE annotations SET status=?, judge_score=? WHERE id=?",
-                (status, judge_score, aid),
-            )
-        else:
-            c.execute("UPDATE annotations SET status=? WHERE id=?", (status, aid))
+            sets.append("judge_score=?")
+            params.append(judge_score)
+        if judge_detail is not None:
+            sets.append("judge_detail=?")
+            params.append(json.dumps(judge_detail, ensure_ascii=False))
+        params.append(aid)
+        c.execute(f"UPDATE annotations SET {','.join(sets)} WHERE id=?", params)
 
 
 def update_annotation_box(aid: str, x1: float, y1: float, x2: float, y2: float):
@@ -323,11 +363,11 @@ def get_folder_images(project_id: str, folder: str, limit: int = 0, offset: int 
                SUM(CASE WHEN a.status IN (3,6) THEN 1 ELSE 0 END) as rejected_count
         FROM images i
         LEFT JOIN annotations a ON a.image_id = i.id
-        WHERE i.project_id = ? AND i.file_name LIKE ?
+        WHERE i.project_id = ? AND i.file_name LIKE ? ESCAPE '\\'
         GROUP BY i.id
         ORDER BY i.file_name
     """
-    params = [project_id, folder + "/%"]
+    params = [project_id, like_folder_pattern(folder)]
     if limit > 0:
         query += " LIMIT ? OFFSET ?"
         params.extend([limit, offset])
@@ -336,42 +376,41 @@ def get_folder_images(project_id: str, folder: str, limit: int = 0, offset: int 
     return [dict(r) for r in rows]
 
 
-def get_review_queue_ids(project_id: str) -> list[dict]:
-    """Return image IDs that have pending_human annotations (lightweight — no counts)."""
-    with get_conn() as c:
-        rows = c.execute("""
-            SELECT i.id
-            FROM images i
-            JOIN annotations a ON a.image_id = i.id
-            WHERE i.project_id = ? AND a.status = 4
-            GROUP BY i.id
-            ORDER BY MIN(a.judge_score) ASC NULLS LAST
-        """, (project_id,)).fetchall()
-    return [{"id": r[0]} for r in rows]
-
-
 def get_review_queue(project_id: str, sort: str = "score",
                      folder: str = "", limit: int = 200,
                      status_filter: str = "pending") -> list[dict]:
     """Return images with annotations, filterable by review status.
 
-    status_filter: "pending" (status=4), "reviewed" (5/6/7), "all" (4/5/6/7)
+    status_filter: "pending" (status=4), "reviewed" (5/6/7), "all" (4/5/6/7),
+                   "auto_rejected" (status=3), "auto_passed" (status=2)
     """
     params = [project_id]
     if status_filter == "reviewed":
         where = "WHERE i.project_id = ? AND a.status IN (5,6,7)"
     elif status_filter == "all":
         where = "WHERE i.project_id = ? AND a.status IN (4,5,6,7)"
+    elif status_filter == "auto_rejected":
+        where = "WHERE i.project_id = ? AND a.status = 3"
+    elif status_filter == "auto_passed":
+        where = "WHERE i.project_id = ? AND a.status = 2"
     else:
         where = "WHERE i.project_id = ? AND a.status = 4"
 
-    order = "ORDER BY min_score ASC NULLS LAST" if sort == "score" else "ORDER BY i.file_name"
-    if sort == "pending":
-        order = "ORDER BY pending_count DESC"
+    if status_filter in ("auto_rejected", "auto_passed"):
+        # 自动状态框的 judge_score 离散且同质(0.0/0.9), 分数排序无意义 → 文件名;
+        # 但"待审数"排序仍有意义 (该状态框数 DESC), 保留 (038); 平手按文件名定序
+        if sort == "pending":
+            order = "ORDER BY pending_count DESC, i.file_name"
+        else:
+            order = "ORDER BY i.file_name"
+    else:
+        order = "ORDER BY min_score ASC NULLS LAST" if sort == "score" else "ORDER BY i.file_name"
+        if sort == "pending":
+            order = "ORDER BY pending_count DESC, i.file_name"
 
     if folder:
-        where += " AND i.file_name LIKE ?"
-        params.append(folder + "/%")
+        where += " AND i.file_name LIKE ? ESCAPE '\\'"
+        params.append(like_folder_pattern(folder))
 
     status_col = "COUNT(a.id) as pending_count"
     if status_filter == "reviewed":
@@ -381,6 +420,12 @@ def get_review_queue(project_id: str, sort: str = "score",
         status_col = """SUM(CASE WHEN a.status = 4 THEN 1 ELSE 0 END) as pending_count,
                SUM(CASE WHEN a.status IN (5,7) THEN 1 ELSE 0 END) as passed_count,
                SUM(CASE WHEN a.status = 6 THEN 1 ELSE 0 END) as rejected_count"""
+    elif status_filter == "auto_rejected":
+        status_col = """SUM(CASE WHEN a.status = 3 THEN 1 ELSE 0 END) as rejected_count,
+               COUNT(a.id) as pending_count"""
+    elif status_filter == "auto_passed":
+        status_col = """SUM(CASE WHEN a.status = 2 THEN 1 ELSE 0 END) as passed_count,
+               COUNT(a.id) as pending_count"""
 
     query = f"""
         SELECT i.id, i.file_name, i.label_status, i.review_status,
@@ -397,6 +442,23 @@ def get_review_queue(project_id: str, sort: str = "score",
     with get_conn() as c:
         rows = c.execute(query, params).fetchall()
     return [dict(r) for r in rows]
+
+
+def get_queue_filter_counts(project_id: str) -> dict:
+    """Each status filter 对应的图片数 (队列页筛选按钮角标)。单条聚合查询。"""
+    with get_conn() as c:
+        row = c.execute("""
+            SELECT
+                COUNT(DISTINCT CASE WHEN a.status = 4 THEN i.id END) AS pending,
+                COUNT(DISTINCT CASE WHEN a.status IN (5,6,7) THEN i.id END) AS reviewed,
+                COUNT(DISTINCT CASE WHEN a.status IN (4,5,6,7) THEN i.id END) AS all_,
+                COUNT(DISTINCT CASE WHEN a.status = 3 THEN i.id END) AS auto_rejected,
+                COUNT(DISTINCT CASE WHEN a.status = 2 THEN i.id END) AS auto_passed
+            FROM images i JOIN annotations a ON a.image_id = i.id
+            WHERE i.project_id = ?
+        """, (project_id,)).fetchone()
+    return {"pending": row["pending"], "reviewed": row["reviewed"], "all": row["all_"],
+            "auto_rejected": row["auto_rejected"], "auto_passed": row["auto_passed"]}
 
 
 def annotation_counts_by_image(project_id: str) -> dict:

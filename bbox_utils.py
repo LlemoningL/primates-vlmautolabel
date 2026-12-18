@@ -56,7 +56,7 @@ def best_per_class(boxes: list[dict]) -> list[dict]:
     return result
 
 
-# ── Bbox format conversion ───────────────────────────────────────────────
+# ── Bbox format conversion ───────────────────────────────────────────
 
 BBOX_FORMATS = ("coco_xywh", "xyxy", "voc", "yolo", "tfod", "label_studio")
 
@@ -113,7 +113,7 @@ def convert_bbox(
     raise ValueError(f"Unknown target format: {to_fmt}")
 
 
-# ── Validation ───────────────────────────────────────────────────────────
+# ── Validation ────────────────────────────────────────────────────────
 
 def validate_annotations(
     annotations: list[dict],
@@ -175,20 +175,27 @@ def compute_stats(coco: dict) -> dict:
     }
 
 
-def geo_filter(box: dict, img_w: int = 1, img_h: int = 1) -> str:
-    """Geometric rule filter for bounding boxes.
-
-    Returns 'reject' or '' (pass through).
+def geo_filter_detail(box: dict) -> dict | None:
+    """Geometric rule filter with reason. Returns None (pass) or
+    {"rule": "degenerate"|"aspect"|"edge", ...} describing the first violated rule.
     """
     x1, y1, x2, y2 = _get_xy(box)
     w, h = x2 - x1, y2 - y1
     if w <= 0 or h <= 0:
-        return "reject"
+        return {"rule": "degenerate"}
     aspect = w / h if h > 0 else 999
     # 灵长类头部典型宽高比 0.7-1.5
     if aspect > 4 or aspect < 0.25:
-        return "reject"
+        return {"rule": "aspect", "value": round(aspect, 2)}
     # 边缘框：靠近图像边界 2% 以内
     if x1 < 0.02 or y1 < 0.02 or x2 > 0.98 or y2 > 0.98:
-        return "reject"
-    return ""
+        return {"rule": "edge"}
+    return None
+
+
+def geo_filter(box: dict) -> str:
+    """Geometric rule filter for bounding boxes (normalized [0,1] coordinates).
+
+    Returns 'reject' or '' (pass through).
+    """
+    return "reject" if geo_filter_detail(box) else ""

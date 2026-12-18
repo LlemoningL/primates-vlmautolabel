@@ -104,6 +104,7 @@ window.__REVIEW__ = {
   imgIdx: {{ img_idx | tojson }},
   imgTotal: {{ img_total | tojson }},
   navQuery: {{ nav_query | tojson }},
+  navContext: {{ nav_context | tojson }},
   editMode: {{ 'true' if queue_src == 'queue' else 'false' }},
   prevId: {{ (prev_id or '') | tojson }},
   nextId: {{ (next_id or '') | tojson }},
@@ -112,11 +113,12 @@ window.__REVIEW__ = {
     {% for a in annotations -%}
     { id:{{ a.id | tojson }}, class_name:{{ a.class_name | tojson }},
       bbox:[{{ a.x1 }},{{ a.y1 }},{{ a.x2 }},{{ a.y2 }}],
-      status:{{ a.status }}, judge_score:{{ a.judge_score or 'null' }}, source:{{ a.source }} }
+      status:{{ a.status }}, judge_score:{{ a.judge_score or 'null' }}, source:{{ a.source }},
+      judge_detail:{{ a.judge_detail | tojson }} }
     {%- if not loop.last %},{% endif %}
     {%- endfor %}
   ]
 };
 </script>
-<script src="/static/review.js"></script>
+<script src="/static/review.js?v=3"></script>
 {% endblock %}

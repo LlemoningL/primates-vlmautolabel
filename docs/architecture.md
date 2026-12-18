@@ -13,16 +13,16 @@
 
 | 文件 | 职责 | 关键函数 |
 |------|------|---------|
-| `app.py` | FastAPI 路由 + 管道编排 + 批量导入 | `_run_pipeline`(L788), `_run_pipeline_concurrent`(L845), `_run_pipeline_serial`(L807), `bulk_import_images`(L190) |
-| `database.py` | SQLite CRUD + 迁移 + 文件夹查询 | `get_folder_stats`(L249), `get_review_queue_ids`(L338), `update_annotation_status`(L209), `bulk_import_images`(L145) |
-| `inference.py` | LA-3B 检测 + Qwen3-VL-4B 审核 + GPU 检测 | `la_detect`(L60), `qwen_review_batch`(L260), `get_gpu_memory_gb`(L25) |
-| `bbox_utils.py` | 边界框格式转换 + NMS 去重 | `nms`(L29), `convert_bbox`(L55) |
+| `app.py` | FastAPI 路由 + 管道编排 + 批量导入 + 熔断 | `_run_pipeline`, `_run_pipeline_concurrent/serial`, `_run_annotation`, `_run_review`, `retry_on_locked` |
+| `database.py` | SQLite CRUD + 迁移 + 文件夹/队列查询 | `get_folder_stats`, `get_review_queue`, `get_queue_filter_counts`, `update_annotation_status`, `bulk_import_images` |
+| `inference.py` | LA-3B 检测 + Qwen3-VL-4B 审核 + GPU 管理 | `la_detect`, `qwen_review_batch`, `la_load/unload_la`, `qwen_load/unload_qwen`（全量持 `_inference_lock`） |
+| `bbox_utils.py` | 边界框格式转换 + NMS + 几何过滤 | `nms`, `convert_bbox`, `geo_filter`, `geo_filter_detail` |
 | `templates/` | Jinja2 HTML 模板（浅蓝主题） | base, index, project, review, review_queue |
 
 ### 设计偏离
 
 - **单进程**（无 Celery/Redis/PostgreSQL/Nginx）— SQLite + FastAPI + threading
-- **无规则过滤器** — 纯 VLM 审核（Qwen），可配置 pass/reject 阈值
+- **两级免费预过滤 + VLM 审核** — 几何规则(宽高比/贴边/退化) → 置信度预过滤(当前模型不输出置信度时自动跳过) → Qwen 语义审核(可配置阈值)
 - **无 MCP Agent** — 纯 Web UI
 - **坐标存归一化 [0,1]**（LA-3B 输出 <N>/1000）
 - **单 GPU 串行/并发自适应**: GPU < 16GB 串行，≥ 16GB 标注+审核并发运行
@@ -37,6 +37,17 @@ annotations.status:   0=pending_label, 1=auto_labeled, 2=auto_passed,
                       6=human_rejected, 7=human_modified
 project.status:       0=created, 1=labeling, 2=reviewing, 3=completed, 4=failed
 ```
+
+### 并发安全 (039/042)
+
+- **全局推理锁 `_inference_lock`** (RLock): LA-3B 指令经 monkey-patch 写入引擎全局
+  `_PROMPT`，Qwen generate 亦非线程安全 — 多项目并行启动管道时由此锁串行化 GPU 推理；
+  加载+生成原子化（la_detect 加载在锁内），卸载等待在批生成结束后执行（防 use-after-free）。
+- **管道熔断**: 每项目连续批失败计数（任一批成功清零），连续 5 批失败抛熔断中止本轮
+  （模型损坏/缺失时不再无限重试空转），串行/并发/仅标注三模式全覆盖。
+- **判定明细 `annotations.judge_detail`** (JSON): 几何拒绝记录命中规则、Qwen 判定记录
+  q1/q2/q3 — 拒绝/通过可追溯，工作台显示原因短标。
+- **困难样本机制已冻结** (`HARD_SAMPLES_ENABLED=False`，043)。
 
 ### 任务生命周期
 

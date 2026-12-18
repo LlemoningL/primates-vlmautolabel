@@ -75,9 +75,20 @@ Both models run **locally** — no cloud APIs, no keys.
 
 ## Installation
 
+**One-click (recommended)** — auto-detects GPU, creates `.venv`, installs
+everything and runs the test suite:
+
+```bash
+bash scripts/setup_env.sh          # auto: CUDA torch if NVIDIA GPU, else CPU
+bash scripts/setup_env.sh --cpu    # force CPU-only torch
+```
+
+**Manual:**
+
 ```bash
 git clone <your-repo-url> vlm-autolabel && cd vlm-autolabel
 python3 -m venv venv && source venv/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cpu  # or CUDA build
 pip install -r requirements.txt
 # optional: pip install flash-attn  (source build; speeds up LA-3B vision encoding)
 ```

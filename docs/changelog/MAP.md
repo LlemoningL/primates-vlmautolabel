@@ -49,11 +49,11 @@
 | `static/style.css` | 全局设计系统(450行) | 浅蓝暗色主题, 所有页面样式, 响应式断点 |
 | `static/common.js` | 公共工具 | `VLM.showLoading`, `VLM.toast`, `VLM.api`, `VLM.formatEta` |
 | `static/theme.js` | 主题管理 | `Theme.toggle`, `Theme.get`, localStorage+cookie 双通道持久化 |
-| `static/project.js` | 仪表盘JS | `startTask`, `pollStatus`, `renderPage`, `loadAllCovers` |
-| `static/review.js` | 审核工作台JS | `passBox`, `saveAll`, `drawBoxes`, Canvas拖拽, 键盘快捷键 |
+| `static/project.js` | 仪表盘JS | `startTask`, `pollStatus`, `renderPage`, `loadAllCovers`, `updateLaPromptPreview`, `renderModelBadges`, `initLaPromptUI` |
+| `static/review.js` | 审核工作台JS | `passBox`, `saveAll`, `drawBoxes`, Canvas拖拽, 键盘快捷键, 上下文隔离导航(qnav2), `judgeReason` |
 | `templates/base.html` | 布局壳 | 内联脚本恢复主题+CSS/JS引用 |
 | `templates/index.html` | 项目列表+新建弹窗 | `pickFolder`, `detectLabels` (内联, 使用 VLM 命名空间) |
-| `templates/project.html` | 仪表盘(数据注入) | `window.__PROJECT__` + `<script src="/static/project.js">` |
+| `templates/project.html` | 仪表盘(数据注入) | `window.__PROJECT__` + project.js；参数面板: 基础参数页 + 提示词页(标注/审核两栏) |
 | `templates/review.html` | 审核工作台(数据注入) | `window.__REVIEW__` + `<script src="/static/review.js">` |
 | `templates/review_queue.html` | 审核队列 | `changeSort`, `filterFolders` (内联) |
 

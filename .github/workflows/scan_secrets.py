@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# VlmAutoLabel — VLM-based auto labeling + semantic review
+# License: CC BY-NC 4.0 (see LICENSE). Academic / non-commercial research use only.
 """Scan the repo tree for machine-specific paths, private project names and
 credential-looking strings that must never be published. Exits non-zero on any
 hit (so CI fails). Whitelists the synthetic sample-data generator's output dir.

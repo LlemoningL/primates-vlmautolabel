@@ -18,6 +18,11 @@
   };
 
   var ALL_FOLDERS = P.folders || [];
+  // 040-M1: HTML 转义 — 文件夹名可能含引号/尖括号, 防布局破坏与注入
+  function escHtml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
   var PAGE_SIZE = 50;
   var currentPage = 0;
   var filteredFolders = ALL_FOLDERS.slice();
@@ -168,11 +173,27 @@
 
   // ═══ 模型路径 ═══
 
+  // 徽标显示实际配置的模型名（取自模型目录名），不写死
+  var _modelNames = { la: '', qwen: '' };
+
+  function modelDirName(p) {
+    return p ? String(p).split('/').filter(Boolean).pop() || '' : '';
+  }
+
+  function renderModelBadges() {
+    var la = document.getElementById('laModelBadge');
+    var q = document.getElementById('qwenModelBadge');
+    if (la) la.textContent = I18N.t('project.label_prompt_badge') + (_modelNames.la ? ' ' + _modelNames.la : '');
+    if (q) q.textContent = I18N.t('project.review_prompt_badge') + (_modelNames.qwen ? ' ' + _modelNames.qwen : '');
+  }
+
   function loadModelPaths() {
     fetch('/api/model-paths').then(function(r){ return r.json(); }).then(function(d){
       // 只显示目录名，不显示完整路径
       var laName = d.la_path ? d.la_path.split('/').filter(Boolean).pop() : '';
       var qwenName = d.qwen_path ? d.qwen_path.split('/').filter(Boolean).pop() : '';
+      _modelNames.la = laName; _modelNames.qwen = qwenName;
+      renderModelBadges();
       document.getElementById('laPathInput').value = laName || d.la_path;
       document.getElementById('qwenPathInput').value = qwenName || d.qwen_path;
       // 存储完整路径以便编辑
@@ -188,7 +209,11 @@
       if (!r.ok) { VLM.toast(I18N.t('project.path_invalid'), 'error'); return; }
       return r.json();
     }).then(function(r){
-      if (r) document.getElementById(which + 'PathInput').value = r[which === 'la' ? 'la_path' : 'qwen_path'];
+      if (r) {
+        document.getElementById(which + 'PathInput').value = r[which === 'la' ? 'la_path' : 'qwen_path'];
+        _modelNames[which] = modelDirName(r[which === 'la' ? 'la_path' : 'qwen_path']);
+        renderModelBadges();
+      }
       VLM.toast(I18N.t(which === 'la' ? 'project.label_model_name' : 'project.review_model_name') + I18N.t('project.path_updated'), 'info');
     });
   }
@@ -231,12 +256,84 @@
     }
   }
 
-  function syncTargetToPrompt() {
+  // ═══ 标注指令模板 + 检测目标（分开输入）═══
+  // 引擎拼装规则: _PROMPT + query + "."（batch_utils/hybrid_runtime.py）。
+  // 最终提示词 = 指令模板 + " " + 检测目标 + "."，实时预览。
+  // 模板由服务端注入（P.laPromptTemplate 默认 / P.laOfficialPrompt 官方可选）。
+
+  function laPresets() {
+    return [
+      { key: '__default__', text: String(P.laPromptTemplate || 'Detect the').replace(/\s+$/, '') },
+      { key: '__official__', text: String(P.laOfficialPrompt || '').replace(/\s+$/, '') }
+    ];
+  }
+
+  function laPromptText() {
     var ta = document.getElementById('paramLaPrompt');
-    var t = document.getElementById('paramTarget').value.trim();
-    if (ta.value.match(/^Detect the .+\.$/)) {
-      ta.value = 'Detect the ' + t + '.';
+    var txt = ta ? ta.value.replace(/\s+$/, '') : '';
+    return txt || String(P.laPromptTemplate || 'Detect the').replace(/\s+$/, '');
+  }
+
+  function updateLaPromptPreview() {
+    var box = document.getElementById('laPromptPreview');
+    if (!box) return;
+    var tEl = document.getElementById('paramTarget');
+    var t = tEl ? tEl.value.trim() : '';
+    var esc = function(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+    box.innerHTML = esc(laPromptText()) + ' <span style="color:var(--accent);font-weight:600;">' + esc(t) + '</span>.';
+  }
+
+  // 下拉切换: 填入对应模板文本; 自定义保留当前文本
+  function onLaPresetChange() {
+    var sel = document.getElementById('laPromptPreset').value;
+    var ta = document.getElementById('paramLaPrompt');
+    if (sel === '__custom__') return;
+    var ps = laPresets();
+    for (var i = 0; i < ps.length; i++) {
+      if (ps[i].key === sel) { ta.value = ps[i].text; break; }
     }
+    updateLaPromptPreview();
+  }
+
+  // 手工编辑: 文本与某模板一致时下拉自动归位, 否则切到自定义
+  function onLaPromptInput() {
+    var ta = document.getElementById('paramLaPrompt');
+    var txt = ta.value.replace(/\s+$/, '');
+    var sel = document.getElementById('laPromptPreset');
+    var ps = laPresets(), match = '__custom__';
+    for (var i = 0; i < ps.length; i++) {
+      if (txt === ps[i].text) { match = ps[i].key; break; }
+    }
+    if (txt === '') match = '__default__';
+    if (sel.value !== match) sel.value = match;
+    updateLaPromptPreview();
+  }
+
+  // 初始化: 已保存指令 → 下拉/文本框状态; 老项目"完整句"自动迁移为干净模板
+  function initLaPromptUI() {
+    var ta = document.getElementById('paramLaPrompt');
+    var sel = document.getElementById('laPromptPreset');
+    if (!ta || !sel) return;
+    var t = (document.getElementById('paramTarget') || { value: '' }).value.trim();
+    var saved = String(P.laPromptSaved || '').replace(/\s+$/, '');
+    var ps = laPresets();
+    // 迁移: 老值 = 模板 + 目标 + "."（旧版把完整句存进了前缀）→ 还原为纯模板
+    if (saved) {
+      for (var i = 0; i < ps.length; i++) {
+        if (saved === ps[i].text + ' ' + t + '.') { saved = ps[i].text; break; }
+      }
+    }
+    if (!saved) {
+      ta.value = ps[0].text; sel.value = '__default__';
+    } else {
+      var matched = false;
+      for (var j = 0; j < ps.length; j++) {
+        if (saved === ps[j].text) { sel.value = ps[j].key; matched = true; break; }
+      }
+      if (!matched) { sel.value = '__custom__'; }
+      ta.value = saved;
+    }
+    updateLaPromptPreview();
   }
 
   function saveParams() {
@@ -248,7 +345,8 @@
     fd.append('crop_size', document.getElementById('paramCropSize').value);
     fd.append('conf_pass', document.getElementById('paramConfPass').value);
     fd.append('conf_reject', document.getElementById('paramConfReject').value);
-    fd.append('la_prompt', document.getElementById('paramLaPrompt').value);
+    // la_prompt = 指令模板文本（下拉预设或自定义），与检测目标分开保存
+    fd.append('la_prompt', laPromptText());
     fd.append('review_prompt', document.getElementById('paramReviewPrompt').value);
     VLM.showLoading();
     fetch('/api/projects/' + PID + '/prompt', {method:'POST', body:fd})
@@ -271,6 +369,9 @@
     });
     currentPage = 0;
     renderPage();
+    // 037: 重渲染后必须重新填充封面图, 否则只剩 📁 占位符
+    // (此前只有翻页/跳转/初始化会 loadAllCovers, 搜索/切换排序会丢封面)
+    loadAllCovers();
   }
 
   function renderPage() {
@@ -287,14 +388,14 @@
       var f = page[i];
       var reviewPct = f.images > 0 ? (f.reviewed / f.images * 100).toFixed(0) : 0;
       html += '<a href="#" class="card folder-card"' +
-        ' data-folder="' + f.name + '" data-pending="' + f.pending + '"' +
+        ' data-folder="' + escHtml(f.name) + '" data-pending="' + f.pending + '"' +
         ' data-idx="' + i + '"' +
         ' style="text-decoration:none;color:inherit;' + (f.pending > 0 ? 'border-color:var(--warning);border-width:1.5px;' : '') + '">' +
         '<div class="fc-cover" id="cover-' + i + '">' +
           '<div class="fc-placeholder">📁</div>' +
         '</div>' +
         '<div class="fc-body">' +
-          '<div class="fc-name" title="' + f.name + '">' + f.name + '</div>' +
+          '<div class="fc-name" title="' + escHtml(f.name) + '">' + escHtml(f.name) + '</div>' +
           '<div class="fc-count">' + VLM.formatNum(f.images) + I18N.t('project.images_unit') + ' · ' + f.pct + I18N.t('project.complete_unit') + '</div>' +
           '<div class="fc-stats">' +
             '<span style="color:var(--success);">✓' + f.passed + '</span>' +
@@ -383,7 +484,9 @@
   window.toggleParams = toggleParams;
   window.switchParamTab = switchParamTab;
   window.saveParams = saveParams;
-  window.syncTargetToPrompt = syncTargetToPrompt;
+  window.updateLaPromptPreview = updateLaPromptPreview;
+  window.onLaPresetChange = onLaPresetChange;
+  window.onLaPromptInput = onLaPromptInput;
   window.pickModelPath = pickModelPath;
   window.onModelPathBlur = onModelPathBlur;
   window.onModelPathKeydown = onModelPathKeydown;
@@ -394,10 +497,14 @@
   // ═══ 语言切换时重绘动态按钮/文本 ═══
   window.addEventListener('vlm:langChange', function() {
     if (!App.running) updateActionBar();
+    updateLaPromptPreview();
+    renderModelBadges();
   });
 
   // ═══ 初始化 ═══
   updateActionBar();
+  initLaPromptUI();
+  renderModelBadges();
   renderPage();
   loadAllCovers();
   checkResume();
