@@ -16,11 +16,19 @@ Flow: folder photos → LA-3B head detection → geometric pre-filter → Qwen3-
 - **Human queue**: 8-state provenance machine per box; queue filters by auto-rejected / auto-passed for auditing, false rejects recoverable.
 - **Export**: approved boxes only, COCO format.
 
-## Example input
+## Example run
 
-Top row: 5 × Rhinopithecus roxellana; bottom row: 5 × Lemur catta (EXIF stripped). A real run detected 9 head boxes, all auto-passed:
+Input — 14 field photos (EXIF stripped): 5 × Rhinopithecus roxellana, 5 × Lemur catta, plus 4 occluded lemur frames:
 
 ![Example input photos](docs/assets/showcase_input.jpg)
+
+Output — 12 images with detected head boxes (13 boxes), all auto-passed with stored verdicts:
+
+![Output: detected boxes with verdicts](docs/assets/showcase_output.png)
+
+Not-passed examples (production run): a geometric-rule reject and a reviewer reject — review crop plus the recorded reason:
+
+![Reject examples](docs/assets/showcase_rejects.png)
 
 ## Installation
 
