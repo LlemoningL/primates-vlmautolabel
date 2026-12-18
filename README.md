@@ -25,17 +25,23 @@ raw photos (subfolder = species label)
 
 * **Detection:** [nvidia/LocateAnything-3B](https://huggingface.co/nvidia/LocateAnything-3B)
   (LA-3B) proposes face/head boxes per image (NMS dedup, extreme-box filter,
-  80-box cap).
+  80-box cap). The detection instruction is a fixed template (default
+  `Detect the …`, or the LA-3B official template, or custom — editable) with
+  the target term entered separately; the final prompt is previewed live.
 * **Pre-filters (zero GPU cost):** geometric rules (aspect ratio, edge-touching,
-  degenerate boxes) plus a confidence gate (`≥0.97` auto-pass, `≤0.5`
-  auto-reject) that skips the reviewer for obvious cases.
+  degenerate boxes). A confidence gate (`≥0.97` auto-pass / `≤0.5` auto-reject)
+  is implemented, but the current LA-3B release emits no per-box confidence —
+  the UI marks those thresholds inactive in that case and every box goes
+  through the semantic reviewer.
 * **Semantic review (the core):** every remaining candidate box is cropped
   (448 px, +20 % expansion, red target border) and judged by
   [Qwen/Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct)
-  with a 4-class prompt — `valid / partial / unsure / reject`. The judge is
-  asked about *annotation quality only* (is this a clean, complete, in-frame
-  face?), deliberately **not** species identity, so species priors cannot bias
-  the review.
+  with a structured rubric (default: three questions — primate head?
+  individual-ID features? training quality?) mapped to `valid / unsure /
+  reject`; the review prompt is fully customizable per project. The judge is
+  asked about *annotation quality only*, deliberately **not** species identity,
+  so species priors cannot bias the review. Every verdict is stored
+  (`judge_detail`: which rule fired, which answers came back) — fully auditable.
 * **Minimal human touch:** only `partial` / `unsure` samples enter the human
   queue (a few percent in our deployments). Reviewers drag boxes to fix
   coordinates or pass/reject; every box keeps an 8-state provenance record
@@ -56,10 +62,15 @@ it is a data-quality gate.
 ## 简介
 
 VlmAutoLabel 是一个单 GPU、单用户的 Web 化 VLM 自动标注 + 语义审核系统，
-面向野生动物（灵长类）面部图像：文件夹分类导入（子文件夹名 = 物种标签）→
-LA-3B 自动检测 → 几何过滤 + 置信度预过滤 → Qwen3-VL-4B 逐框裁剪语义审核
-（四分类）→ 少量不确定样本进入人工队列（拖拽修正/通过/拒绝）→ 仅导出
-审核通过的 COCO 标注。每个标注框带 8 态来源状态机，全流程可审计、可消融。
+面向野生动物（灵长类）面部图像：文件夹分类导入（子文件夹名 = 标签）→
+LA-3B 自动检测（指令模板可选：默认 / 官方 / 自定义，检测目标单独输入，
+最终提示词实时预览）→ 几何过滤（置信度预过滤已实现；当前 LA-3B 版本不输出
+框置信度时界面会自动提示其未生效）→ Qwen3-VL-4B 逐框裁剪语义审核
+（默认三问判定：是头部？有个体识别信息？训练质量可用？映射为
+通过 / 待审 / 拒绝，审核提示词可按项目定制，判定明细逐框入库）→ 少量
+不确定样本进入人工队列（拖拽修正/通过/拒绝；队列提供自动拒绝/自动通过
+筛选，可审计模型判定并救回误拒）→ 仅导出审核通过的 COCO 标注。
+每个标注框带 8 态来源状态机，全流程可审计、可消融。
 中英双语界面，深色/浅色主题。
 
 ## Requirements
@@ -86,7 +97,7 @@ bash scripts/setup_env.sh --cpu    # force CPU-only torch
 **Manual:**
 
 ```bash
-git clone <your-repo-url> vlm-autolabel && cd vlm-autolabel
+git clone https://github.com/primatid/vlm-autolabel.git && cd vlm-autolabel
 python3 -m venv venv && source venv/bin/activate
 pip install torch --index-url https://download.pytorch.org/whl/cpu  # or CUDA build
 pip install -r requirements.txt
@@ -122,7 +133,11 @@ export QWEN_MODEL_PATH=$HOME/models/Qwen3-VL-4B-Instruct
 2. Start the **pipeline** (auto mode: serial on small GPUs, concurrent on
    ≥16 GB). Watch the dual progress bars (label + review).
 3. Open the **review queue** — it lists images needing human attention
-   (lowest judge scores first, folder filter, pending/reviewed/all tabs).
+   (lowest judge scores first, folder filter, and five status filters:
+   pending / reviewed / all / **auto-rejected** / **auto-passed** — the latter
+   two let you audit the model's own decisions and rescue false rejects).
+   Rejected boxes show *why* they were rejected (geometric rule or reviewer
+   answers).
 4. Fix / pass / reject boxes, then **export COCO** from the project page.
 
 ### Try it without your own photos
@@ -148,7 +163,7 @@ static/  templates/  frontend (vanilla JS, i18n, themes) — no build step
 docs/architecture.md architecture, state machine, API reference
 docs/user_guide.md   feature list + API details + status codes
 docs/changelog/      full change history + code map
-scripts/             sample-data generator
+scripts/             one-click env setup + sample-data generator
 tests/               unit + API smoke tests (no GPU required)
 ```
 
@@ -181,6 +196,6 @@ If you use VlmAutoLabel in your research, please cite the accompanying paper
 
 ## Acknowledgements
 
-Developed for the [PrimateID] individual-recognition workflow. Built on
+Developed for the [PrimateID](https://github.com/primatid/primatid) individual-recognition workflow. Built on
 [LocateAnything](https://github.com/NVlabs/Eagle) (NVIDIA) and
 [Qwen3-VL](https://github.com/QwenLM/Qwen3-VL) (Alibaba).
