@@ -8,7 +8,7 @@
 | 文件 | 职责 | 关键函数/位置 |
 |------|------|-------------|
 | `app.py` | FastAPI 路由 + 管道编排 + 导入 | `_run_pipeline`(L1193), `_run_pipeline_concurrent`(L1259), `_run_annotation`(L823), `_run_review`(L981) |
-| `database.py` | SQLite CRUD + 迁移 + 查询 | `get_folder_stats`(L249), `get_review_queue_ids`(L338), `update_annotation_status`(L209), `bulk_import_images`(L145) |
+| `database.py` | SQLite CRUD + 迁移 + 查询 | `get_folder_stats`, `get_review_queue`, `get_queue_filter_counts`, `update_annotation_status`, `bulk_import_images`, `retry_on_locked` |
 | `inference.py` | LA-3B/Qwen 推理 + crop 审核 + GPU 检测 | `la_detect`(L60), `qwen_review_batch`(L380), `crop_head`(L175), `draw_target_box`(L190), `save_hard_sample`(L530) |
 | `bbox_utils.py` | 框格式转换 + NMS + 几何过滤 | `nms`(L29), `convert_bbox`(L55), `geo_filter`(L179) |
 

@@ -20,7 +20,7 @@ from Hugging Face and point `LA_MODEL_PATH` / `QWEN_MODEL_PATH` at them:
   default / LA-3B official / custom) and parses the model's `<box>`/`<ref>`
   output into candidate bounding boxes.
 - **Review (Qwen3-VL-4B):** each candidate box is cropped (448 px, +20 %
-  expansion, red target border) and judged by a 4-class semantic prompt
+  expansion, red target border) and judged by a structured semantic prompt
   (valid / partial / unsure / reject). The judge evaluates *annotation
   quality only* — it does not identify the species — to avoid species
   priors biasing the review.
