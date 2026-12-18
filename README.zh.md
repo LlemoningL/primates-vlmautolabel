@@ -26,9 +26,7 @@ VlmAutoLabel 是一个单 GPU、单用户的网页标注工具：把按标签分
 
 ![输出：检测框与判定](docs/assets/showcase_output.png)
 
-不通过示例（生产运行）：几何规则拒绝与审核拒绝各一 —— 审核裁剪图及记录原因：
-
-![不通过示例](docs/assets/showcase_rejects.png)
+拒绝 / 待人工的框会带记录原因出现在审核队列中（docs/user_guide.md）；本次运行没有产生这两类框。
 
 ## 安装
 

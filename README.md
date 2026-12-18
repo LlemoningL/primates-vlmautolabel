@@ -26,9 +26,7 @@ Output — 12 images with detected head boxes (13 boxes), all auto-passed with s
 
 ![Output: detected boxes with verdicts](docs/assets/showcase_output.png)
 
-Not-passed examples (production run): a geometric-rule reject and a reviewer reject — review crop plus the recorded reason:
-
-![Reject examples](docs/assets/showcase_rejects.png)
+Rejected / pending-human outcomes surface in the review queue with their recorded reasons (docs/user_guide.md); this particular run produced none.
 
 ## Installation
 
