@@ -102,7 +102,7 @@ bash scripts/setup_env.sh --cpu    # force CPU-only torch
 **Manual:**
 
 ```bash
-git clone <your-repo-url> vlm-autolabel && cd vlm-autolabel
+git clone https://github.com/LlemoningL/primates-vlmautolabel.git && cd primates-vlmautolabel
 python3 -m venv venv && source venv/bin/activate
 pip install torch --index-url https://download.pytorch.org/whl/cpu  # or CUDA build
 pip install -r requirements.txt
@@ -258,7 +258,7 @@ bash scripts/setup_env.sh --cpu    # 强制 CPU 版 torch
 **手动：**
 
 ```bash
-git clone <your-repo-url> vlm-autolabel && cd vlm-autolabel
+git clone https://github.com/LlemoningL/primates-vlmautolabel.git && cd primates-vlmautolabel
 python3 -m venv venv && source venv/bin/activate
 pip install torch --index-url https://download.pytorch.org/whl/cpu  # 或 CUDA 版
 pip install -r requirements.txt
