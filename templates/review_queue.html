@@ -5,20 +5,20 @@
 <div class="flex items-center justify-between mb-md">
   <div>
     <h2 style="font-size:20px;font-weight:600;margin-bottom:4px;" data-i18n="queue.title">🔍 审核队列</h2>
-    <span class="text-sm text-muted">{{ items|length }} 张图片</span>
+    <span class="text-sm text-muted">{{ items|length }} <span data-i18n="queue.images_unit">张图片</span></span>
   </div>
   <a href="/project/{{ project.id }}" class="btn btn-sm" data-i18n="review.back">← 返回项目</a>
 </div>
 
 <!-- Status filter -->
 <div class="flex items-center gap-sm mb-md">
-  <span style="font-size:12px;color:var(--text-tertiary);">筛选：</span>
+  <span style="font-size:12px;color:var(--text-tertiary);" data-i18n="queue.filter_label">筛选：</span>
   <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status=pending"
      class="btn btn-sm {{ 'btn-primary' if status_filter == 'pending' else '' }}">⏳ <span data-i18n="status.pending_human">待审核</span></a>
   <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status=reviewed"
      class="btn btn-sm {{ 'btn-primary' if status_filter == 'reviewed' else '' }}">✅ <span data-i18n="status.completed">已审核</span></a>
   <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status=all"
-     class="btn btn-sm {{ 'btn-primary' if status_filter == 'all' else '' }}">📋 <span>全部</span></a>
+     class="btn btn-sm {{ 'btn-primary' if status_filter == 'all' else '' }}">📋 <span data-i18n="queue.all_filter">全部</span></a>
   <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status=auto_rejected"
      class="btn btn-sm {{ 'btn-primary' if status_filter == 'auto_rejected' else '' }}">❌ <span data-i18n="queue.auto_rejected">自动拒绝</span> ({{ counts.auto_rejected }})</a>
   <a href="/project/{{ project.id }}/review-queue?sort={{ sort }}&status=auto_passed"
