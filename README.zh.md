@@ -1,6 +1,6 @@
 # VlmAutoLabel
 
-仓库：[LlemoningL/primates-vlmautolabel](https://github.com/LlemoningL/primates-vlmautolabel) · [English](README.md) | **中文**
+[English](README.md) | **中文**
 
 VlmAutoLabel 是一个单 GPU、单用户的网页标注工具：把按标签分文件夹存放的野生动物照片，经两个 VLM 自动检测与审核，产出经人工复核的 COCO 格式数据集。
 

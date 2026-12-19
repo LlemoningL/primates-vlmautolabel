@@ -1,6 +1,6 @@
 # VlmAutoLabel
 
-Repository: [LlemoningL/primates-vlmautolabel](https://github.com/LlemoningL/primates-vlmautolabel) · **English** | [中文](README.zh.md)
+**English** | [中文](README.zh.md)
 
 VlmAutoLabel is a single-GPU, single-user web labeling tool: it takes wildlife photos organized in per-label folders, runs them through two VLMs for detection and semantic review, and produces a human-reviewed COCO-format dataset.
 
