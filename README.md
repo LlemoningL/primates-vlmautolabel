@@ -18,7 +18,7 @@ Flow: folder photos → LA-3B head detection → geometric pre-filter → Qwen3-
 
 ## Example
 
-Input — field photos (EXIF stripped), organized per label folder:
+Input — field photos organized per label folder:
 
 ![Example input photos](docs/assets/showcase_input.jpg)
 

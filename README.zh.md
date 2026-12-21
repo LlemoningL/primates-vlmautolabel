@@ -18,7 +18,7 @@ VlmAutoLabel 是一个单 GPU、单用户的网页标注工具：把按标签分
 
 ## 示例
 
-输入 —— 按标签文件夹组织的野外照片（已去 EXIF）：
+输入 —— 按标签文件夹组织的野外照片：
 
 ![示例输入照片](docs/assets/showcase_input.jpg)
 
