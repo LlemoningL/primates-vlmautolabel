@@ -18,13 +18,17 @@ Flow: folder photos → LA-3B head detection → geometric pre-filter → Qwen3-
 
 ## Example
 
-Input — field photos organized per label folder:
+Input photo:
 
-![Example input photos](docs/assets/showcase_input.jpg)
+![Input photo](docs/assets/example_input.jpg)
 
-Output — detected head boxes with a per-box verdict (green boxes = auto-passed):
+Detection output on the same photo (green = auto-passed):
 
-![Output: detected boxes with verdicts](docs/assets/showcase_output.png)
+![Detection output](docs/assets/example_output.jpg)
+
+Review workbench on the same photo:
+
+![Review workbench](docs/assets/screenshots/workbench_real_en.png)
 
 Rejected and pending-human boxes appear in the review queue with their recorded reasons (docs/user_guide.md).
 

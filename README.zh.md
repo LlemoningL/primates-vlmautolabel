@@ -18,13 +18,17 @@ VlmAutoLabel 是一个单 GPU、单用户的网页标注工具：把按标签分
 
 ## 示例
 
-输入 —— 按标签文件夹组织的野外照片：
+输入照片：
 
-![示例输入照片](docs/assets/showcase_input.jpg)
+![输入照片](docs/assets/example_input.jpg)
 
-输出 —— 检出的头部框及逐框判定（绿框 = 自动通过）：
+同一张照片的检测输出（绿框 = 自动通过）：
 
-![输出：检测框与判定](docs/assets/showcase_output.png)
+![检测输出](docs/assets/example_output.jpg)
+
+同一张照片的审核工作台：
+
+![审核工作台](docs/assets/screenshots/workbench_real_zh.png)
 
 拒绝 / 待人工的框会带记录原因出现在审核队列中（docs/user_guide.md）。
 
