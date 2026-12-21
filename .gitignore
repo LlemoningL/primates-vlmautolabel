@@ -1,6 +1,5 @@
 # data & runtime artifacts
 data/*
-!data/sample/
 *.db
 *.log
 export_*/
