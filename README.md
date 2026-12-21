@@ -17,17 +17,9 @@ Flow: folder photos → LA-3B head detection → geometric pre-filter → Qwen3-
 
 ## Example
 
-Input photo:
+Input → detection → review workbench, same photo:
 
-![Input photo](docs/assets/example_input.jpg)
-
-Detection output on the same photo (green = auto-passed):
-
-![Detection output](docs/assets/example_output.jpg)
-
-Review workbench on the same photo:
-
-![Review workbench](docs/assets/screenshots/workbench_real_en.png)
+![Example: input / detection output / review workbench](docs/assets/example_strip_en.png)
 
 Rejected and pending-human boxes appear in the review queue with their recorded reasons (docs/user_guide.md).
 
