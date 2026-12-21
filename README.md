@@ -21,7 +21,7 @@ Input → detection → review workbench, same photo:
 
 ![Example: input / detection output / review workbench](docs/assets/example_strip_en.png)
 
-Rejected and pending-human boxes appear in the review queue with their recorded reasons ([user guide](docs/user_guide.md)).
+Rejected and pending-human boxes appear in the review queue with their recorded reasons ([user guide](docs/user_guide.en.md)).
 
 ## Installation
 
