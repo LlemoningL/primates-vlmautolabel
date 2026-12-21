@@ -221,8 +221,8 @@ LA-3B 的检测指令使用英文。
 |----|------|------|
 | 0 | 待标注 / pending | — |
 | 1 | 已标注（待审） / labeled, awaiting review | LA-3B |
-| 2 | 自动通过 / auto-passed | 置信门或审核判定 / confidence gate or review |
-| 3 | 自动拒绝 / auto-rejected | 几何规则 / 置信门 / 审核判定 / geometric rule / confidence gate / review |
+| 2 | 自动通过 / auto-passed | 审核判定 / review verdict |
+| 3 | 自动拒绝 / auto-rejected | 几何规则 / 审核判定 / geometric rule / review verdict |
 | 4 | 待人工审核 / pending human | 审核不确定 / reviewer unsure |
 | 5 | 人工通过 / human-passed | 人工 / human |
 | 6 | 人工拒绝 / human-rejected | 人工 / human |

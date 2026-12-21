@@ -10,7 +10,7 @@ Flow: folder photos → LA-3B head detection → geometric pre-filter → Qwen3-
 ## Features
 
 - **Detection**: LA-3B. Instruction template in three choices (default `Detect the …` / LA-3B official / custom-editable), target term entered separately, final prompt previewed live.
-- **Pre-filters**: geometric rules (aspect ratio, edge-touching, degenerate boxes). The confidence gate is implemented; when the current model emits no confidence the UI marks it inactive.
+- **Pre-filters**: geometric rules (aspect ratio, edge-touching, degenerate boxes).
 - **Review**: Qwen3-VL-4B per-box crop review. Default rubric: three questions (primate head? individual-ID features? training quality?); prompt customizable per project; every verdict stored per box.
 - **Human queue**: 8-state provenance machine per box; queue filters by auto-rejected / auto-passed for auditing, false rejects recoverable.
 - **Export**: approved boxes only, COCO format.
