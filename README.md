@@ -73,14 +73,6 @@ scripts/             one-click setup + sample-data generator
 tests/               unit + API smoke tests (no GPU required)
 ```
 
-## Tests
-
-```bash
-pip install pytest httpx && pytest tests/ -q
-```
-
-CI runs the same suite plus a secret/machine-path scan (`.github/workflows/ci.yml`).
-
 ## License
 
 CC BY-NC 4.0 — free for academic and non-commercial research; commercial use requires separate permission (see [LICENSE](LICENSE)). The two models carry their own licenses (LA-3B: NVIDIA; Qwen3-VL: Apache-2.0), see [ATTRIBUTION.md](ATTRIBUTION.md); models are not redistributed with the repo.

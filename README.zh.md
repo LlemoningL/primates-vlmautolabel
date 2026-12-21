@@ -73,14 +73,6 @@ scripts/             一键安装 + 示例数据生成
 tests/               单元 + API 冒烟测试（无需 GPU）
 ```
 
-## 测试
-
-```bash
-pip install pytest httpx && pytest tests/ -q
-```
-
-CI 跑同一套件 + 敏感信息扫描（`.github/workflows/ci.yml`）。
-
 ## 许可
 
 CC BY-NC 4.0 —— 学术与非商业研究免费，商用另授权（见 [LICENSE](LICENSE)）。两个模型各自持许可（LA-3B：NVIDIA；Qwen3-VL：Apache-2.0），见 [ATTRIBUTION.md](ATTRIBUTION.md)；模型不随仓库分发。
