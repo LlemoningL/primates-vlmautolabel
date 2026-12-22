@@ -79,4 +79,4 @@ CC BY-NC 4.0 —— 学术与非商业研究免费，商用另授权（见 [LICE
 
 ## 致谢
 
-为 PrimateID 个体识别工作流开发；构建于 [LocateAnything](https://github.com/NVlabs/Eagle)（NVIDIA）与 [Qwen3-VL](https://github.com/QwenLM/Qwen3-VL)（阿里巴巴）之上。
+为 [PrimateID](https://github.com/LlemoningL/primates-ID) 个体识别工作流开发；构建于 [LocateAnything](https://github.com/NVlabs/Eagle)（NVIDIA）与 [Qwen3-VL](https://github.com/QwenLM/Qwen3-VL)（阿里巴巴）之上。

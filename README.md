@@ -79,4 +79,4 @@ CC BY-NC 4.0 — free for academic and non-commercial research; commercial use r
 
 ## Acknowledgements
 
-Developed for the PrimateID individual-recognition workflow; built on [LocateAnything](https://github.com/NVlabs/Eagle) (NVIDIA) and [Qwen3-VL](https://github.com/QwenLM/Qwen3-VL) (Alibaba).
+Developed for the [PrimateID](https://github.com/LlemoningL/primates-ID) individual-recognition workflow; built on [LocateAnything](https://github.com/NVlabs/Eagle) (NVIDIA) and [Qwen3-VL](https://github.com/QwenLM/Qwen3-VL) (Alibaba).
