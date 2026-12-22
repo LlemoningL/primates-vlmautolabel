@@ -6,6 +6,8 @@ VlmAutoLabel is a single-GPU, single-user web labeling tool: it takes wildlife p
 
 Companion repository: [primates-ID](https://github.com/LlemoningL/primates-ID) — fine-tuning training and validation of individual-recognition models on datasets labeled with VlmAutoLabel.
 
+Dataset release: [PrimateID-datasets](https://www.modelscope.cn/datasets/mixertruck/PrimateID-datasets) (ModelScope).
+
 
 Flow: folder photos → LA-3B head detection → geometric pre-filter → Qwen3-VL-4B per-box review → pass/reject decided automatically, uncertain boxes go to the human queue → human fixes → COCO export.
 

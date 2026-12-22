@@ -3,7 +3,7 @@
 # License: CC BY-NC 4.0 (see LICENSE). Academic / non-commercial research use only.
 """Scan the repo tree for machine-specific paths, private project names and
 credential-looking strings that must never be published. Exits non-zero on any
-hit (so CI fails). Whitelists the synthetic sample-data generator's output dir.
+hit (so CI fails). Lines containing an allowlisted public URL are skipped.
 """
 import re
 import sys
@@ -25,6 +25,13 @@ PATTERNS = [
     (r"lj" + r"lemoning|" + r"163" + r"\.com", "personal email"),
 ]
 
+# Exact public URLs intentionally referenced by the README (official dataset
+# release page). The machine username inside them is a public ModelScope
+# handle, not a machine path; everything else stays strictly scanned.
+ALLOWLIST_SUBSTRINGS = [
+    "https://www.modelscope.cn/datasets/mixertruck/PrimateID-datasets",
+]
+
 
 def main() -> int:
     hits = 0
@@ -39,6 +46,8 @@ def main() -> int:
         except (UnicodeDecodeError, OSError):
             continue  # binary
         for line_no, line in enumerate(text.splitlines(), 1):
+            if any(a in line for a in ALLOWLIST_SUBSTRINGS):
+                continue
             for pat, label in PATTERNS:
                 if re.search(pat, line):
                     print(f"SECRET-HIT {rel}:{line_no}: [{label}] {line.strip()[:120]}")
