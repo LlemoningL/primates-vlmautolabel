@@ -4,6 +4,8 @@
 
 VlmAutoLabel is a single-GPU, single-user web labeling tool: it takes wildlife photos organized in per-label folders, runs them through two VLMs for detection and semantic review, and produces a human-reviewed COCO-format dataset.
 
+Companion repository: [primates-ID](https://github.com/LlemoningL/primates-ID) — fine-tuning training and validation of individual-recognition models on datasets labeled with VlmAutoLabel.
+
 
 Flow: folder photos → LA-3B head detection → geometric pre-filter → Qwen3-VL-4B per-box review → pass/reject decided automatically, uncertain boxes go to the human queue → human fixes → COCO export.
 

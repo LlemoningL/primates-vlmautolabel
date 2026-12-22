@@ -4,6 +4,8 @@
 
 VlmAutoLabel 是一个单 GPU、单用户的网页标注工具：把按标签分文件夹存放的野生动物照片，经两个 VLM 自动检测与审核，产出经人工复核的 COCO 格式数据集。
 
+配套仓库：[primates-ID](https://github.com/LlemoningL/primates-ID) —— 基于 VlmAutoLabel 标注数据集进行微调训练与验证的仓库。
+
 
 流程：文件夹照片 → LA-3B 检测头部框 → 几何规则过滤 → Qwen3-VL-4B 逐框审核 → 通过/拒绝自动判定、不确定进人工队列 → 人工修正后导出 COCO。
 
